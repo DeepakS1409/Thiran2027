@@ -109,6 +109,9 @@ const competitionSettingsSchema = new mongoose.Schema({
   lowConfidenceThreshold: { type: Number, default: 70 },
   round1TargetCount: { type: Number, default: 150 },
   round2TargetCount: { type: Number, default: 100 },
+  superAdminMigrationCompleted: { type: Boolean, default: false },
+  superAdminMigratedAt: { type: Date, default: null },
+  superAdminMigratedEmail: { type: String, default: '' },
   updatedAt: { type: Date, default: Date.now },
 });
 
