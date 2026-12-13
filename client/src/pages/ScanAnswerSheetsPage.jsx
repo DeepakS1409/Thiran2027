@@ -1,0 +1,1024 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  Camera,
+  Upload,
+  ScanLine,
+  RotateCw,
+  CheckCircle2,
+  Sparkles,
+  StopCircle,
+  ShieldAlert,
+  RefreshCcw,
+  Crop,
+  QrCode,
+  Grid,
+  SwitchCamera,
+} from 'lucide-react';
+import { api } from '../utils/api';
+import { useToast } from '../context/ToastContext';
+import { preprocessSheetImage, analyzeAnswerSheet } from '../utils/ocrProcessor';
+import { assessImageQuality } from '../utils/cvProcessor';
+import SudokuGrid from '../components/SudokuGrid';
+
+const EMPTY_GRID = Array.from({ length: 9 }, () => Array(9).fill(0));
+const FULL_CONF = Array.from({ length: 9 }, () => Array(9).fill(100));
+
+export default function ScanAnswerSheetsPage() {
+  const toast = useToast();
+  const videoRef = useRef(null);
+  const streamRef = useRef(null);
+  const imgRef = useRef(null);
+
+  const [cameraActive, setCameraActive] = useState(false);
+  const [cameras, setCameras] = useState([]);
+  const [activeDeviceId, setActiveDeviceId] = useState('');
+  const [cameraError, setCameraError] = useState('');
+  const [qualityReport, setQualityReport] = useState(null);
+  const [dragActive, setDragActive] = useState(false);
+  const [rawImageUrl, setRawImageUrl] = useState('');
+  const [processedDataUrl, setProcessedDataUrl] = useState('');
+
+  // Image processing controls
+  const [rotationDeg, setRotationDeg] = useState(0);
+  const [contrastBoost, setContrastBoost] = useState(true);
+  const [autoPerspective, setAutoPerspective] = useState(true);
+  const [autoDeskew, setAutoDeskew] = useState(true);
+  const [showCrop, setShowCrop] = useState(false);
+  const [cropMargins, setCropMargins] = useState({ top: 0, bottom: 0, left: 0, right: 0 });
+  const [cvMeta, setCvMeta] = useState({
+    paperDetected: false,
+    detectedSkewDeg: 0,
+    gridDetected: false,
+    gridBox: { x: 0.157, y: 0.299, w: 0.686, h: 0.485 },
+  });
+
+  const [ocrBusy, setOcrBusy] = useState(false);
+  const [ocrStatus, setOcrStatus] = useState('');
+  const [ocrMeta, setOcrMeta] = useState(null);
+
+  // Question & Participant metadata
+  const [questions, setQuestions] = useState([]);
+  const [questionId, setQuestionId] = useState('');
+  const [selectedQuestion, setSelectedQuestion] = useState(null);
+  const [registerNumber, setRegisterNumber] = useState('');
+  const [participantName, setParticipantName] = useState('');
+  const [college, setCollege] = useState('Sri Eshwar College of Engineering');
+  const [department, setDepartment] = useState('CSE');
+  const [completionTimeSeconds, setCompletionTimeSeconds] = useState('');
+  const [timeReliablyCaptured, setTimeReliablyCaptured] = useState(false);
+  const [allowDuplicateOverride, setAllowDuplicateOverride] = useState(false);
+
+  // Grid & confidence state
+  const [recognizedGrid, setRecognizedGrid] = useState(EMPTY_GRID);
+  const [confidenceGrid, setConfidenceGrid] = useState(FULL_CONF);
+  const [lowConfThreshold, setLowConfThreshold] = useState(70);
+  const [gridVerified, setGridVerified] = useState(false);
+
+  // Saved submission & evaluation result
+  const [savedSubmission, setSavedSubmission] = useState(null);
+  const [evaluationResult, setEvaluationResult] = useState(null);
+  const [cellStatusGrid, setCellStatusGrid] = useState(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [cameraPerm, setCameraPerm] = useState('unknown');
+  const [failedQueue, setFailedQueue] = useState(() => {
+    try {
+      const saved = localStorage.getItem('thiran_scan_queue');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('thiran_scan_queue', JSON.stringify(failedQueue));
+    } catch {}
+  }, [failedQueue]);
+
+  useEffect(() => {
+    api.get('/questions').then((res) => setQuestions(res.questions || [])).catch(() => {});
+    api
+      .get('/settings')
+      .then((res) => {
+        if (res.settings?.lowConfidenceThreshold) {
+          setLowConfThreshold(res.settings.lowConfidenceThreshold);
+        }
+      })
+      .catch(() => {});
+
+    if (navigator.permissions?.query) {
+      navigator.permissions
+        .query({ name: 'camera' })
+        .then((status) => {
+          setCameraPerm(status.state);
+          status.onchange = () => setCameraPerm(status.state);
+        })
+        .catch(() => {});
+    }
+
+    const handleVisibility = () => {
+      if (document.hidden) stopCamera();
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('pagehide', stopCamera);
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('pagehide', stopCamera);
+      stopCamera();
+    };
+  }, []);
+
+  useEffect(() => {
+    const q = questions.find((item) => item.questionId === questionId) || null;
+    setSelectedQuestion(q);
+    if (q) {
+      setRecognizedGrid((prev) =>
+        prev.map((row, r) => row.map((v, c) => (q.puzzle[r][c] !== 0 ? q.puzzle[r][c] : v)))
+      );
+    }
+  }, [questionId, questions]);
+
+  const getCropRect = () => {
+    const x = cropMargins.left / 100;
+    const y = cropMargins.top / 100;
+    const w = Math.max(0.2, (100 - cropMargins.left - cropMargins.right) / 100);
+    const h = Math.max(0.2, (100 - cropMargins.top - cropMargins.bottom) / 100);
+    return { x, y, w, h };
+  };
+
+  // Re-render preprocessed preview when controls change
+  useEffect(() => {
+    if (!rawImageUrl || !imgRef.current || !imgRef.current.complete) return;
+    const res = preprocessSheetImage(imgRef.current, {
+      rotationDeg,
+      contrastBoost,
+      crop: getCropRect(),
+      autoPerspective,
+      autoDeskew,
+    });
+    setProcessedDataUrl(res.canvas.toDataURL('image/png'));
+    setCvMeta({
+      paperDetected: res.paperDetected,
+      detectedSkewDeg: res.detectedSkewDeg,
+      gridDetected: res.gridDetected,
+      gridBox: res.gridBox,
+    });
+    setQualityReport(assessImageQuality(res.canvas, res));
+  }, [rawImageUrl, rotationDeg, contrastBoost, autoPerspective, autoDeskew, cropMargins]);
+
+  const startCamera = async (preferredDeviceId = '') => {
+    setCameraError('');
+    const isLocalhost = ['localhost', '127.0.0.1'].includes(window.location.hostname);
+    if (!window.isSecureContext && !isLocalhost) {
+      const msg = 'Camera requires an HTTPS connection on mobile browsers. Open this site over HTTPS.';
+      setCameraError(msg);
+      toast.error(msg);
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      const msg = 'Camera API is not supported in this browser.';
+      setCameraError(msg);
+      toast.error(msg);
+      return;
+    }
+
+    stopCamera();
+
+    try {
+      const videoConstraints = preferredDeviceId
+        ? { deviceId: { exact: preferredDeviceId }, width: { ideal: 1920 }, height: { ideal: 1080 } }
+        : { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } };
+
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: videoConstraints,
+        audio: false,
+      });
+
+      streamRef.current = stream;
+      setCameraActive(true);
+      setCameraPerm('granted');
+
+      const track = stream.getVideoTracks()[0];
+      const usedDeviceId = track?.getSettings?.().deviceId || preferredDeviceId;
+      if (usedDeviceId) setActiveDeviceId(usedDeviceId);
+
+      // Enumerate all video cameras for switch button
+      if (navigator.mediaDevices.enumerateDevices) {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const videoInputs = devices.filter((d) => d.kind === 'videoinput');
+        setCameras(videoInputs);
+      }
+
+      setTimeout(() => {
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          videoRef.current.play().catch(() => {});
+        }
+      }, 80);
+    } catch (err) {
+      let msg = 'Camera error: ' + err.message;
+      if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
+        setCameraPerm('denied');
+        msg = 'Camera permission denied. Please allow camera access in browser settings and retry.';
+      } else if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
+        msg = 'No camera device found on this device.';
+      } else if (err.name === 'NotReadableError') {
+        msg = 'Camera is in use by another app. Close other camera apps and retry.';
+      } else if (err.name === 'OverconstrainedError') {
+        msg = 'Requested camera mode unavailable. Retrying with default camera...';
+      }
+      setCameraError(msg);
+      toast.error(msg);
+    }
+  };
+
+  const handleSwitchCamera = () => {
+    if (cameras.length < 2) return;
+    const idx = cameras.findIndex((c) => c.deviceId === activeDeviceId);
+    const next = cameras[(idx + 1) % cameras.length];
+    startCamera(next.deviceId);
+  };
+
+  const stopCamera = () => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    setCameraActive(false);
+  };
+
+  const loadImageFile = (file) => {
+    if (!file || !file.type.startsWith('image/')) {
+      toast.error('Please select a valid PNG, JPG, or WEBP image.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      setRawImageUrl(reader.result);
+      setProcessedDataUrl(reader.result);
+      setSavedSubmission(null);
+      setEvaluationResult(null);
+      setCellStatusGrid(null);
+      setOcrMeta(null);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const captureFrame = () => {
+    if (!videoRef.current) return;
+    const video = videoRef.current;
+    const canvas = document.createElement('canvas');
+    canvas.width = video.videoWidth || 1280;
+    canvas.height = video.videoHeight || 960;
+    canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+    const dataUrl = canvas.toDataURL('image/png');
+    setRawImageUrl(dataUrl);
+    setProcessedDataUrl(dataUrl);
+    setSavedSubmission(null);
+    setEvaluationResult(null);
+    setCellStatusGrid(null);
+    setOcrMeta(null);
+    stopCamera();
+    toast.info('Image captured. Review framing, then click Process Image.');
+  };
+
+  const handleRetake = () => {
+    setRawImageUrl('');
+    setProcessedDataUrl('');
+    setSavedSubmission(null);
+    setEvaluationResult(null);
+    setCellStatusGrid(null);
+    setOcrMeta(null);
+    setRotationDeg(0);
+    setCropMargins({ top: 0, bottom: 0, left: 0, right: 0 });
+    startCamera();
+  };
+
+  const handleFileUpload = (e) => {
+    const file = e.target.files?.[0];
+    if (file) loadImageFile(file);
+  };
+
+  const handleDrop = (e) => {
+    e.preventDefault();
+    setDragActive(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) loadImageFile(file);
+  };
+
+  const countLowConfidence = (grid, conf, puzzle) => {
+    let count = 0;
+    for (let r = 0; r < 9; r++) {
+      for (let c = 0; c < 9; c++) {
+        const isGiven = puzzle?.[r]?.[c] > 0;
+        if (!isGiven && grid[r][c] !== 0 && conf[r][c] < lowConfThreshold) {
+          count++;
+        }
+      }
+    }
+    return count;
+  };
+
+  const handleRunOCR = async () => {
+    if (!imgRef.current) {
+      toast.warning('Capture or upload an answer sheet image first.');
+      return;
+    }
+    setOcrBusy(true);
+    setGridVerified(false);
+    setSavedSubmission(null);
+    setEvaluationResult(null);
+    setCellStatusGrid(null);
+
+    try {
+      const pre = preprocessSheetImage(imgRef.current, {
+        rotationDeg,
+        contrastBoost,
+        crop: getCropRect(),
+        autoPerspective,
+        autoDeskew,
+      });
+      setProcessedDataUrl(pre.canvas.toDataURL('image/png'));
+      setCvMeta({
+        paperDetected: pre.paperDetected,
+        detectedSkewDeg: pre.detectedSkewDeg,
+        gridDetected: pre.gridDetected,
+        gridBox: pre.gridBox,
+      });
+
+      const result = await analyzeAnswerSheet({
+        processedCanvas: pre.canvas,
+        gridBox: pre.gridBox,
+        givenPuzzle: selectedQuestion?.puzzle || null,
+        onProgress: setOcrStatus,
+      });
+
+      if (result.detectedQuestionId) setQuestionId(result.detectedQuestionId);
+      if (result.detectedRegNo) setRegisterNumber(result.detectedRegNo);
+      if (result.detectedName) setParticipantName(result.detectedName);
+      if (result.detectedCollege) setCollege(result.detectedCollege);
+      if (result.detectedDepartment) setDepartment(result.detectedDepartment);
+
+      setOcrMeta({
+        qrDecoded: result.qrDecoded,
+        headerConfidence: result.headerConfidence,
+        detectedRound: result.detectedRound,
+      });
+
+      setRecognizedGrid(result.recognizedGrid);
+      setConfidenceGrid(result.confidenceGrid);
+
+      const matchedQ =
+        questions.find((q) => q.questionId === (result.detectedQuestionId || questionId)) ||
+        selectedQuestion;
+      const lowCount = countLowConfidence(
+        result.recognizedGrid,
+        result.confidenceGrid,
+        matchedQ?.puzzle
+      );
+      if (lowCount > 0) {
+        toast.warning(
+          `OCR finished with ${lowCount} uncertain cell(s) highlighted in amber. Verify before evaluating.`
+        );
+      } else {
+        setGridVerified(true);
+        toast.success('Image processed & OCR complete. Review details and evaluate.');
+      }
+    } catch (err) {
+      toast.error('Processing failed: ' + err.message);
+    } finally {
+      setOcrBusy(false);
+    }
+  };
+
+  const lowConfCount = countLowConfidence(
+    recognizedGrid,
+    confidenceGrid,
+    selectedQuestion?.puzzle
+  );
+
+  const handleCellChange = (r, c, val) => {
+    setRecognizedGrid((prev) =>
+      prev.map((row, ri) => (ri === r ? row.map((v, ci) => (ci === c ? val : v)) : row))
+    );
+    setConfidenceGrid((prev) =>
+      prev.map((row, ri) => (ri === r ? row.map((v, ci) => (ci === c ? 100 : v)) : row))
+    );
+    setGridVerified(false);
+  };
+
+  const handleConfirmVerification = () => {
+    setConfidenceGrid(FULL_CONF);
+    setGridVerified(true);
+    toast.success('Recognized grid verified by coordinator.');
+  };
+
+  const handleSaveAndEvaluate = async () => {
+    if (!questionId || !registerNumber || !participantName) {
+      toast.error('Please enter Question ID, Register Number, and Participant Name.');
+      return;
+    }
+    if (lowConfCount > 0 && !gridVerified) {
+      toast.error(
+        'Cannot automatically finalize evaluation while low-confidence digits remain unverified.'
+      );
+      return;
+    }
+
+    let submission = savedSubmission;
+    setSubmitting(true);
+    try {
+      let scanImageUrl = submission?.scanImageUrl || '';
+      if (processedDataUrl && !submission) {
+        const blob = await (await fetch(processedDataUrl)).blob();
+        const fd = new FormData();
+        fd.append('image', blob, 'answer_sheet.png');
+        const upRes = await api.post('/submissions/upload-image', fd);
+        scanImageUrl = upRes.scanImageUrl;
+      }
+
+      if (submission) {
+        const corrRes = await api.put(`/submissions/${submission._id}/correct`, {
+          recognizedGrid,
+          completionTimeSeconds: completionTimeSeconds ? Number(completionTimeSeconds) : null,
+          timeReliablyCaptured,
+          verify: true,
+        });
+        submission = corrRes.submission;
+        setSavedSubmission(submission);
+      } else {
+        const subRes = await api.post('/submissions', {
+          registerNumber,
+          participantName,
+          college,
+          department,
+          questionId,
+          recognizedGrid,
+          confidenceGrid,
+          scanImageUrl,
+          completionTimeSeconds: completionTimeSeconds ? Number(completionTimeSeconds) : null,
+          timeReliablyCaptured,
+          allowDuplicateOverride,
+        });
+        submission = subRes.submission;
+        setSavedSubmission(submission);
+      }
+
+      const evalRes = await api.post(`/evaluations/evaluate/${submission._id}`, {
+        forceFinalize: gridVerified,
+      });
+
+      setEvaluationResult(evalRes.evaluation);
+      setCellStatusGrid(evalRes.cellStatusGrid);
+      toast.success(
+        `Evaluated ${registerNumber}: ${evalRes.evaluation.score} / ${evalRes.evaluation.maxScore} marks`
+      );
+    } catch (err) {
+      toast.error(err.message + ' — Saved to retry queue so no scan data is lost.');
+      setFailedQueue((prev) => [
+        {
+          id: Date.now(),
+          savedSubmission: submission,
+          registerNumber,
+          participantName,
+          college,
+          department,
+          questionId,
+          recognizedGrid,
+          confidenceGrid,
+          processedDataUrl,
+          error: err.message,
+        },
+        ...prev.filter((item) => item.registerNumber !== registerNumber || item.questionId !== questionId),
+      ]);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleLoadFromQueue = (item) => {
+    setSavedSubmission(item.savedSubmission || null);
+    setQuestionId(item.questionId);
+    setRegisterNumber(item.registerNumber);
+    setParticipantName(item.participantName);
+    setCollege(item.college);
+    setDepartment(item.department);
+    setRecognizedGrid(item.recognizedGrid);
+    setConfidenceGrid(item.confidenceGrid);
+    if (item.processedDataUrl) {
+      setRawImageUrl(item.processedDataUrl);
+      setProcessedDataUrl(item.processedDataUrl);
+    }
+    setFailedQueue((prev) => prev.filter((q) => q.id !== item.id));
+    toast.info(`Loaded ${item.registerNumber} (${item.questionId}) for retry.`);
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        {/* Left: Camera / Drag-Drop Upload / CV Preprocessing */}
+        <div className="rounded-2xl bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                1. Capture or Upload Answer Sheet
+              </h3>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                Camera permission: <strong className="capitalize">{cameraPerm}</strong>
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {!cameraActive ? (
+                <button
+                  onClick={() => startCamera()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold"
+                >
+                  <Camera className="w-3.5 h-3.5" /> Start Camera
+                </button>
+              ) : (
+                <>
+                  {cameras.length > 1 && (
+                    <button
+                      onClick={handleSwitchCamera}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-700"
+                      title="Switch between rear and front cameras"
+                    >
+                      <SwitchCamera className="w-3.5 h-3.5" /> Switch
+                    </button>
+                  )}
+                  <button
+                    onClick={stopCamera}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold"
+                  >
+                    <StopCircle className="w-3.5 h-3.5" /> Stop
+                  </button>
+                </>
+              )}
+
+              {rawImageUrl && !cameraActive && (
+                <button
+                  onClick={handleRetake}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <RefreshCcw className="w-3.5 h-3.5" /> Retake
+                </button>
+              )}
+
+              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-700">
+                <Upload className="w-3.5 h-3.5" /> Upload
+                <input type="file" accept="image/*" onChange={handleFileUpload} className="hidden" />
+              </label>
+            </div>
+          </div>
+
+          {cameraError && (
+            <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300">
+              {cameraError}
+            </div>
+          )}
+
+          {cameraActive && (
+            <div className="space-y-2">
+              <div className="relative w-full rounded-xl overflow-hidden border border-slate-300 dark:border-slate-700 bg-black aspect-[3/4] sm:aspect-[4/3] max-h-[65vh]">
+                <video
+                  ref={videoRef}
+                  autoPlay
+                  playsInline
+                  muted
+                  className="w-full h-full object-contain"
+                />
+                {/* A4 4-corner framing guide */}
+                <div className="pointer-events-none absolute inset-4 border-2 border-dashed border-cyan-400/75 rounded-lg flex items-end justify-center pb-2">
+                  <span className="px-2 py-0.5 rounded bg-black/60 text-[10px] font-medium text-cyan-200">
+                    Fit all 4 corners of the A4 sheet inside frame
+                  </span>
+                </div>
+              </div>
+              <button
+                onClick={captureFrame}
+                className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
+              >
+                Capture Answer Sheet
+              </button>
+            </div>
+          )}
+
+          {rawImageUrl && (
+            <img
+              ref={imgRef}
+              src={rawImageUrl}
+              alt="Raw"
+              className="hidden"
+              onLoad={() => {
+                if (imgRef.current) {
+                  const res = preprocessSheetImage(imgRef.current, {
+                    rotationDeg,
+                    contrastBoost,
+                    crop: getCropRect(),
+                    autoPerspective,
+                    autoDeskew,
+                  });
+                  setProcessedDataUrl(res.canvas.toDataURL('image/png'));
+                  setCvMeta({
+                    paperDetected: res.paperDetected,
+                    detectedSkewDeg: res.detectedSkewDeg,
+                    gridDetected: res.gridDetected,
+                    gridBox: res.gridBox,
+                  });
+                  setQualityReport(assessImageQuality(res.canvas, res));
+                }
+              }}
+            />
+          )}
+
+          {processedDataUrl ? (
+            <div className="space-y-3">
+              <img
+                src={processedDataUrl}
+                alt="Processed Answer Sheet"
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 max-h-80 object-contain bg-slate-100 dark:bg-slate-900"
+              />
+
+              {/* CV Telemetry Badges */}
+              <div className="flex flex-wrap gap-1.5">
+                <span className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${cvMeta.paperDetected ? 'bg-emerald-100 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}`}>
+                  {cvMeta.paperDetected ? '✓ Paper Rectified' : 'Tight Frame'}
+                </span>
+                <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium ${cvMeta.gridDetected ? 'bg-emerald-100 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300' : 'bg-amber-100 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300'}`}>
+                  <Grid className="w-3 h-3" /> {cvMeta.gridDetected ? '9×9 Grid Detected' : 'Template Grid'}
+                </span>
+                {Math.abs(cvMeta.detectedSkewDeg) > 0.2 && (
+                  <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-cyan-100 dark:bg-cyan-950/50 text-cyan-700 dark:text-cyan-300">
+                    Auto-Deskew: {cvMeta.detectedSkewDeg}°
+                  </span>
+                )}
+                {ocrMeta?.qrDecoded && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-blue-100 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300">
+                    <QrCode className="w-3 h-3" /> QR Verified
+                  </span>
+                )}
+                {qualityReport && (
+                  <span className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${qualityReport.ok ? 'bg-emerald-100 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300' : 'bg-amber-100 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300'}`}>
+                    Sharpness: {qualityReport.blurVariance} • Light: {qualityReport.meanLum}
+                  </span>
+                )}
+              </div>
+
+              {qualityReport && qualityReport.warnings.length > 0 && (
+                <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-800 dark:text-amber-200 space-y-0.5">
+                  {qualityReport.warnings.map((w, idx) => (
+                    <div key={idx}>• {w}</div>
+                  ))}
+                </div>
+              )}
+
+              {/* Rotate, CV & Crop Controls */}
+              <div className="space-y-2.5 p-3 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 flex-1 min-w-[180px]">
+                    <RotateCw className="w-4 h-4 text-slate-500" />
+                    <span className="text-xs text-slate-600 dark:text-slate-300">
+                      Rotate: {rotationDeg}°
+                    </span>
+                    <input
+                      type="range"
+                      min={-15}
+                      max={15}
+                      step={0.5}
+                      value={rotationDeg}
+                      onChange={(e) => setRotationDeg(Number(e.target.value))}
+                      className="flex-1"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowCrop((s) => !s)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    <Crop className="w-3.5 h-3.5" /> {showCrop ? 'Hide Crop' : 'Crop'}
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap gap-4 text-xs text-slate-700 dark:text-slate-300">
+                  <label className="flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={autoPerspective}
+                      onChange={(e) => setAutoPerspective(e.target.checked)}
+                    />
+                    Auto Paper Perspective
+                  </label>
+                  <label className="flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={autoDeskew}
+                      onChange={(e) => setAutoDeskew(e.target.checked)}
+                    />
+                    Auto Deskew
+                  </label>
+                  <label className="flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={contrastBoost}
+                      onChange={(e) => setContrastBoost(e.target.checked)}
+                    />
+                    Contrast Boost
+                  </label>
+                </div>
+
+                {showCrop && (
+                  <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-200 dark:border-slate-800 text-[11px]">
+                    {['top', 'bottom', 'left', 'right'].map((edge) => (
+                      <label key={edge} className="flex items-center gap-2">
+                        <span className="capitalize w-12 text-slate-500">{edge}: {cropMargins[edge]}%</span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={30}
+                          value={cropMargins[edge]}
+                          onChange={(e) =>
+                            setCropMargins((prev) => ({ ...prev, [edge]: Number(e.target.value) }))
+                          }
+                          className="flex-1"
+                        />
+                      </label>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <button
+                onClick={handleRunOCR}
+                disabled={ocrBusy}
+                className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 hover:from-violet-700 hover:to-blue-700 text-white text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-50"
+              >
+                <ScanLine className="w-4 h-4" />
+                {ocrBusy ? ocrStatus || 'Processing Image...' : 'Process Image & Recognize Digits (OCR)'}
+              </button>
+            </div>
+          ) : (
+            !cameraActive && (
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragActive(true);
+                }}
+                onDragLeave={() => setDragActive(false)}
+                onDrop={handleDrop}
+                className={`h-60 rounded-xl border-2 border-dashed flex flex-col items-center justify-center text-center p-6 transition-colors ${
+                  dragActive
+                    ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/30 text-blue-600'
+                    : 'border-slate-200 dark:border-slate-700 text-slate-400'
+                }`}
+              >
+                <Upload className="w-8 h-8 mb-2 opacity-60" />
+                <p className="text-xs font-medium">
+                  Drag &amp; drop an answer sheet image here, click <strong>Upload</strong>, or <strong>Start Camera</strong>.
+                </p>
+              </div>
+            )
+          )}
+        </div>
+
+        {/* Right: Participant Details & Recognized Grid Verification */}
+        <div className="rounded-2xl bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+              2. Verify Details &amp; Recognized Sudoku Grid
+            </h3>
+            {selectedQuestion && (
+              <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-blue-100 dark:bg-blue-950/50 text-blue-700 dark:text-cyan-300">
+                Round {selectedQuestion.round}
+              </span>
+            )}
+          </div>
+
+          {ocrMeta && ocrMeta.headerConfidence < 65 && (
+            <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200">
+              Header OCR confidence is low ({ocrMeta.headerConfidence}%). Please verify participant details manually.
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                Question ID *
+              </label>
+              <input
+                list="question-ids"
+                value={questionId}
+                onChange={(e) => setQuestionId(e.target.value.toUpperCase())}
+                placeholder="THIRAN-R1-001"
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs font-mono-code"
+              />
+              <datalist id="question-ids">
+                {questions.map((q) => (
+                  <option key={q.questionId} value={q.questionId} />
+                ))}
+              </datalist>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                Register Number *
+              </label>
+              <input
+                value={registerNumber}
+                onChange={(e) => setRegisterNumber(e.target.value.toUpperCase())}
+                placeholder="23CS001"
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs font-mono-code"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                Participant Name *
+              </label>
+              <input
+                value={participantName}
+                onChange={(e) => setParticipantName(e.target.value)}
+                placeholder="Full Name"
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                College
+              </label>
+              <input
+                value={college}
+                onChange={(e) => setCollege(e.target.value)}
+                placeholder="College Name"
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                Department
+              </label>
+              <input
+                value={department}
+                onChange={(e) => setDepartment(e.target.value)}
+                placeholder="CSE / ECE / IT"
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                Completion Time (sec, optional)
+              </label>
+              <input
+                type="number"
+                min={0}
+                value={completionTimeSeconds}
+                onChange={(e) => setCompletionTimeSeconds(e.target.value)}
+                placeholder="e.g. 640"
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs"
+              />
+            </div>
+
+            <div className="sm:col-span-2 flex flex-wrap gap-4 pt-1">
+              <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={timeReliablyCaptured}
+                  onChange={(e) => setTimeReliablyCaptured(e.target.checked)}
+                />
+                Time reliably captured (use for tie-break)
+              </label>
+              <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={allowDuplicateOverride}
+                  onChange={(e) => setAllowDuplicateOverride(e.target.checked)}
+                />
+                Allow duplicate round override
+              </label>
+            </div>
+          </div>
+
+          {lowConfCount > 0 && !gridVerified && (
+            <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-xs text-amber-800 dark:text-amber-200">
+                <ShieldAlert className="w-4 h-4 shrink-0 text-amber-600" />
+                <span>
+                  <strong>{lowConfCount} uncertain cell(s)</strong> highlighted in amber. Correct them below and confirm before evaluation.
+                </span>
+              </div>
+              <button
+                onClick={handleConfirmVerification}
+                className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold shrink-0"
+              >
+                Confirm &amp; Verify
+              </button>
+            </div>
+          )}
+
+          <div className="flex flex-col items-center py-2">
+            <SudokuGrid
+              puzzle={selectedQuestion?.puzzle || EMPTY_GRID}
+              values={recognizedGrid}
+              confidenceGrid={confidenceGrid}
+              lowConfidenceThreshold={lowConfThreshold}
+              cellStatusGrid={cellStatusGrid}
+              editable={true}
+              onChangeCell={handleCellChange}
+            />
+            <p className="mt-2 text-[11px] text-slate-500 dark:text-slate-400">
+              Click any non-clue cell to manually correct digits (1–9).
+            </p>
+          </div>
+
+          <button
+            onClick={handleSaveAndEvaluate}
+            disabled={submitting || (lowConfCount > 0 && !gridVerified)}
+            className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-50"
+          >
+            <Sparkles className="w-4 h-4" />
+            {submitting
+              ? 'Saving & Evaluating...'
+              : savedSubmission
+                ? 'Save Manual Corrections & Re-Evaluate'
+                : 'Save Submission & Evaluate Automatically'}
+          </button>
+        </div>
+      </div>
+
+      {failedQueue.length > 0 && (
+        <div className="rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 p-4 space-y-2.5">
+          <div className="text-xs font-bold text-amber-800 dark:text-amber-200">
+            Pending / Failed Scan Queue ({failedQueue.length}) — Preserved for Safe Retry
+          </div>
+          <div className="space-y-2">
+            {failedQueue.map((item) => (
+              <div
+                key={item.id}
+                className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-amber-200 dark:border-slate-800 text-xs"
+              >
+                <div>
+                  <span className="font-mono-code font-semibold">{item.registerNumber}</span> •{' '}
+                  <span>{item.questionId}</span>{' '}
+                  <span className="text-rose-600 dark:text-rose-400">({item.error})</span>
+                </div>
+                <button
+                  onClick={() => handleLoadFromQueue(item)}
+                  className="px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold"
+                >
+                  Load &amp; Retry
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {evaluationResult && (
+        <div className="rounded-2xl bg-white dark:bg-[#0F172A] border border-emerald-200 dark:border-emerald-800/60 p-6">
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+            <div className="flex items-center gap-2.5">
+              <CheckCircle2 className="w-6 h-6 text-emerald-500" />
+              <div>
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                  Evaluation Complete — {evaluationResult.participantName} ({evaluationResult.registerNumber})
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Question {evaluationResult.questionId} • Round {evaluationResult.round} • Status: {evaluationResult.status}
+                </p>
+              </div>
+            </div>
+            <div className="text-2xl font-extrabold text-emerald-600 dark:text-emerald-400">
+              {evaluationResult.score} / {evaluationResult.maxScore}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+              <div className="text-xs text-slate-500">Total Filled</div>
+              <div className="text-xl font-bold mt-1">{evaluationResult.totalFilled} / 81</div>
+            </div>
+            <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/50">
+              <div className="text-xs text-emerald-700 dark:text-emerald-300">Correct Cells</div>
+              <div className="text-xl font-bold text-emerald-700 dark:text-emerald-300 mt-1">
+                {evaluationResult.correctCells}
+              </div>
+            </div>
+            <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/50">
+              <div className="text-xs text-rose-700 dark:text-rose-300">Incorrect Cells</div>
+              <div className="text-xl font-bold text-rose-700 dark:text-rose-300 mt-1">
+                {evaluationResult.incorrectCells}
+              </div>
+            </div>
+            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+              <div className="text-xs text-slate-500">Missing Cells</div>
+              <div className="text-xl font-bold mt-1">{evaluationResult.missingCells}</div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

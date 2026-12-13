@@ -1,0 +1,26 @@
+# Dependencies
+node_modules/
+client/node_modules/
+server/node_modules/
+
+# Environment & Secrets (NEVER commit .env)
+.env
+server/.env
+server/.env.local
+server/.env.production
+client/.env.local
+client/.env.production
+
+# Build outputs
+client/dist/
+dist/
+
+# Runtime data, uploads & backups
+server/data/
+server/uploads/
+server/backups/
+
+# OS & Logs
+.DS_Store
+Thumbs.db
+*.log
