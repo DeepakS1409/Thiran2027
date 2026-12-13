@@ -21,6 +21,7 @@ import {
   Menu,
   X,
   ShieldCheck,
+  UserCog,
 } from 'lucide-react';
 import { useTheme } from '../context/ThemeContext';
 import { useAuth } from '../context/AuthContext';
@@ -39,6 +40,7 @@ export const NAV_ITEMS = [
   { id: 'participants', label: 'Participants', icon: Users },
   { id: 'results', label: 'Results & Leaderboard', icon: Trophy },
   { id: 'reports', label: 'Reports', icon: FileBarChart },
+  { id: 'manage-team', label: 'Manage Team', icon: UserCog, superAdminOnly: true },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 
@@ -108,7 +110,7 @@ export default function Layout({ activePage, onNavigate, health, children }) {
 
         {/* Navigation */}
         <nav className="flex-1 overflow-y-auto py-3 px-2.5 space-y-1">
-          {NAV_ITEMS.map((item) => {
+          {NAV_ITEMS.filter((item) => !item.superAdminOnly || admin?.role === 'SUPER_ADMIN').map((item) => {
             const Icon = item.icon;
             const active = activePage === item.id;
             return (
@@ -145,7 +147,7 @@ export default function Layout({ activePage, onNavigate, health, children }) {
                   {admin?.name || 'Coordinator'}
                 </div>
                 <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                  {admin?.email || 'admin@sece.ac.in'}
+                  {admin?.role || 'STAFF'} • {admin?.email || ''}
                 </div>
               </div>
             </div>

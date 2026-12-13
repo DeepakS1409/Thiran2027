@@ -1,5 +1,6 @@
 const jwt = require('jsonwebtoken');
 const { DEV_FALLBACK_SECRET } = require('../config/env');
+const dal = require('../services/dal');
 
 const JWT_SECRET = process.env.JWT_SECRET || DEV_FALLBACK_SECRET;
 
@@ -7,7 +8,7 @@ if (process.env.NODE_ENV === 'production' && (!process.env.JWT_SECRET || process
   throw new Error('JWT_SECRET must be set to a secure value in production.');
 }
 
-function requireAuth(req, res, next) {
+async function requireAuth(req, res, next) {
   const authHeader = req.headers.authorization || '';
   const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null;
 
@@ -17,7 +18,19 @@ function requireAuth(req, res, next) {
 
   try {
     const decoded = jwt.verify(token, JWT_SECRET);
-    req.admin = decoded;
+    const account = await dal.admins.findOne({ email: String(decoded.email || '').toLowerCase() });
+    if (!account) {
+      return res.status(401).json({ error: 'Account no longer exists.' });
+    }
+    if (account.isActive === false) {
+      return res.status(403).json({ error: 'Account is deactivated. Contact the Event Owner (SUPER_ADMIN).' });
+    }
+    req.admin = {
+      id: account._id,
+      email: account.email,
+      name: account.name,
+      role: account.role === 'coordinator' ? 'SUPER_ADMIN' : account.role,
+    };
     return next();
   } catch (err) {
     return res.status(401).json({ error: 'Invalid or expired session token.' });

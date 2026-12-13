@@ -17,7 +17,7 @@ const BACKUP_COLLECTIONS = [
 ];
 
 // Export full competition backup snapshot (coordinator only, excludes admin password hashes)
-router.get('/export', requireAuth, requireRole('coordinator'), async (req, res) => {
+router.get('/export', requireAuth, requireRole('SUPER_ADMIN'), async (req, res) => {
   try {
     const snapshot = {
       version: 1,
@@ -49,7 +49,7 @@ router.get('/export', requireAuth, requireRole('coordinator'), async (req, res) 
 });
 
 // Restore competition backup snapshot (coordinator only)
-router.post('/restore', requireAuth, requireRole('coordinator'), async (req, res) => {
+router.post('/restore', requireAuth, requireRole('SUPER_ADMIN'), async (req, res) => {
   try {
     const { collections } = req.body || {};
     if (!collections || typeof collections !== 'object') {

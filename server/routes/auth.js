@@ -17,14 +17,32 @@ router.post('/login', async (req, res) => {
     if (!admin) {
       return res.status(401).json({ error: 'Invalid credentials.' });
     }
+    if (admin.isActive === false) {
+      return res.status(403).json({ error: 'Account is deactivated. Contact the Event Owner (SUPER_ADMIN).' });
+    }
 
     const match = await bcrypt.compare(String(password), admin.passwordHash);
     if (!match) {
       return res.status(401).json({ error: 'Invalid credentials.' });
     }
 
+    const effectiveRole = admin.role === 'coordinator' ? 'SUPER_ADMIN' : admin.role;
+    const nowIso = new Date().toISOString();
+    await dal.admins.findOneAndUpdate(
+      { email: admin.email },
+      { $set: { lastLoginAt: nowIso } }
+    );
+
+    await dal.auditLogs.create({
+      action: 'LOGIN_SUCCESS',
+      entityType: 'admin',
+      entityId: admin.email,
+      adminEmail: admin.email,
+      details: { role: effectiveRole },
+    });
+
     const token = jwt.sign(
-      { id: admin._id, email: admin.email, name: admin.name, role: admin.role },
+      { id: admin._id, email: admin.email, name: admin.name, role: effectiveRole },
       JWT_SECRET,
       { expiresIn: '24h' }
     );
@@ -35,7 +53,7 @@ router.post('/login', async (req, res) => {
         id: admin._id,
         name: admin.name,
         email: admin.email,
-        role: admin.role,
+        role: effectiveRole,
       },
     });
   } catch (err) {

@@ -8,7 +8,7 @@ const { requireAuth, requireRole } = require('../middleware/auth');
 const router = express.Router();
 
 // List all submissions enriched with evaluation & correction metadata
-router.get('/submissions', requireAuth, requireRole('coordinator', 'admin'), async (_req, res) => {
+router.get('/submissions', requireAuth, requireRole('SUPER_ADMIN', 'STAFF'), async (_req, res) => {
   try {
     const [submissions, evaluations, logs] = await Promise.all([
       dal.submissions.find({}, { sort: { createdAt: -1 } }),
@@ -38,7 +38,7 @@ router.get('/submissions', requireAuth, requireRole('coordinator', 'admin'), asy
 });
 
 // Coordinator-only side-by-side verification payload (includes official answer key)
-router.get('/submissions/:id', requireAuth, requireRole('coordinator'), async (req, res) => {
+router.get('/submissions/:id', requireAuth, requireRole('SUPER_ADMIN', 'STAFF'), async (req, res) => {
   try {
     const submission = await dal.submissions.findOne({ _id: req.params.id });
     if (!submission) return res.status(404).json({ error: 'Submission not found.' });
@@ -90,7 +90,7 @@ router.get('/submissions/:id', requireAuth, requireRole('coordinator'), async (r
 });
 
 // Pre-publish Result Verification Center integrity checks
-router.get('/checks', requireAuth, requireRole('coordinator', 'admin'), async (_req, res) => {
+router.get('/checks', requireAuth, requireRole('SUPER_ADMIN', 'STAFF'), async (_req, res) => {
   try {
     const [participants, submissions, evaluations, logs] = await Promise.all([
       dal.participants.find({}),

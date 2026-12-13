@@ -1,6 +1,6 @@
 const express = require('express');
 const dal = require('../services/dal');
-const { requireAuth } = require('../middleware/auth');
+const { requireAuth, requireRole } = require('../middleware/auth');
 const { getDbMode } = require('../config/db');
 
 const router = express.Router();
@@ -68,7 +68,7 @@ router.put('/', requireAuth, async (req, res) => {
   }
 });
 
-router.get('/audit-logs', requireAuth, async (req, res) => {
+router.get('/audit-logs', requireAuth, requireRole('SUPER_ADMIN'), async (req, res) => {
   try {
     const logs = await dal.auditLogs.find({}, { sort: { timestamp: -1 }, limit: 100 });
     return res.json({ logs });

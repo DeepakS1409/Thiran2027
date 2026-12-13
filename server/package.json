@@ -7,6 +7,7 @@
     "start": "node index.js",
     "dev": "node --watch index.js",
     "backup": "node scripts/backup.js",
+    "migrate:admin": "node scripts/migrateSuperAdmin.js",
     "test": "node tests/sudoku.test.js"
   },
   "keywords": [],

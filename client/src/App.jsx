@@ -17,6 +17,7 @@ import SettingsPage from './pages/SettingsPage';
 import CompetitionControlPage from './pages/CompetitionControlPage';
 import PaperDistributionPage from './pages/PaperDistributionPage';
 import VerificationCenterPage from './pages/VerificationCenterPage';
+import ManageTeamPage from './pages/ManageTeamPage';
 
 function AppShell() {
   const { admin, loading } = useAuth();
@@ -91,6 +92,12 @@ function AppShell() {
         return <ResultsLeaderboardPage />;
       case 'reports':
         return <ReportsPage onNavigate={setActivePage} />;
+      case 'manage-team':
+        return admin?.role === 'SUPER_ADMIN' ? (
+          <ManageTeamPage />
+        ) : (
+          <DashboardPage onNavigate={setActivePage} />
+        );
       case 'settings':
         return <SettingsPage />;
       default:

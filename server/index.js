@@ -25,6 +25,7 @@ const sessionRoutes = require('./routes/sessions');
 const distributionRoutes = require('./routes/distributions');
 const backupRoutes = require('./routes/backup');
 const verificationRoutes = require('./routes/verification');
+const userRoutes = require('./routes/users');
 
 const envConfig = validateEnv();
 const app = express();
@@ -106,6 +107,7 @@ app.use('/api/sessions', sessionRoutes);
 app.use('/api/distributions', distributionRoutes);
 app.use('/api/backup', backupRoutes);
 app.use('/api/verification', verificationRoutes);
+app.use('/api/users', userRoutes);
 
 async function seedDefaultAdmin() {
   const adminEmail = (process.env.ADMIN_EMAIL || 'admin@sece.ac.in').toLowerCase().trim();
@@ -128,9 +130,11 @@ async function seedDefaultAdmin() {
     name: 'THIRAN Coordinator',
     email: adminEmail,
     passwordHash,
-    role: 'coordinator',
+    role: 'SUPER_ADMIN',
+    isActive: true,
+    createdBy: 'system',
   });
-  console.log(`Initialized admin account: ${adminEmail}`);
+  console.log(`Initialized SUPER_ADMIN account: ${adminEmail}`);
 }
 
 // Global error handler (including Multer file size / validation errors)

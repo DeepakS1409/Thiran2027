@@ -4,20 +4,27 @@ import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { api } from '../utils/api';
+import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 
 export default function ReportsPage({ onNavigate }) {
+  const { admin } = useAuth();
   const toast = useToast();
   const [logs, setLogs] = useState([]);
   const [loading, setLoading] = useState(true);
+  const isSuperAdmin = admin?.role === 'SUPER_ADMIN';
 
   useEffect(() => {
+    if (!isSuperAdmin) {
+      setLoading(false);
+      return;
+    }
     api
       .get('/settings/audit-logs')
       .then((res) => setLogs(res.logs || []))
       .catch((err) => toast.error(err.message))
       .finally(() => setLoading(false));
-  }, [toast]);
+  }, [isSuperAdmin, toast]);
 
   const exportAttendanceReport = async () => {
     try {
@@ -123,13 +130,14 @@ export default function ReportsPage({ onNavigate }) {
         </div>
       </div>
 
-      <div className="rounded-2xl bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 p-5">
-        <div className="flex items-center gap-2 mb-4">
-          <History className="w-4.5 h-4.5 text-blue-600 dark:text-cyan-400" />
-          <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-            Audit Logs (Manual Corrections, Evaluations &amp; Sessions)
-          </h3>
-        </div>
+      {isSuperAdmin && (
+        <div className="rounded-2xl bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 p-5">
+          <div className="flex items-center gap-2 mb-4">
+            <History className="w-4.5 h-4.5 text-blue-600 dark:text-cyan-400" />
+            <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+              Audit Logs (Manual Corrections, Evaluations &amp; Sessions)
+            </h3>
+          </div>
 
         {loading ? (
           <div className="py-8 text-center text-sm text-slate-500">Loading audit logs...</div>
@@ -167,7 +175,8 @@ export default function ReportsPage({ onNavigate }) {
             </table>
           </div>
         )}
-      </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -1,10 +1,13 @@
 import { useEffect, useState } from 'react';
 import { Save, Database, Download, Upload, KeyRound, Eye, EyeOff } from 'lucide-react';
 import { api } from '../utils/api';
+import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { validatePasswordChange } from '../utils/passwordValidation';
 
 export default function SettingsPage() {
+  const { admin } = useAuth();
+  const isSuperAdmin = admin?.role === 'SUPER_ADMIN';
   const toast = useToast();
   const [settings, setSettings] = useState(null);
   const [dbMode, setDbMode] = useState('');
@@ -326,28 +329,30 @@ export default function SettingsPage() {
         </button>
       </form>
 
-      {/* Backup & Restore */}
-      <div className="rounded-2xl bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 p-6 space-y-3">
-        <h3 className="text-base font-bold text-slate-900 dark:text-white">
-          Database Backup &amp; Restoration
-        </h3>
-        <p className="text-xs text-slate-500 dark:text-slate-400">
-          Export a full JSON snapshot of questions, answer keys, participants, submissions, and evaluations, or restore from a backup file.
-        </p>
-        <div className="flex flex-wrap gap-3 pt-1">
-          <button
-            type="button"
-            onClick={handleExportBackup}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
-          >
-            <Download className="w-4 h-4" /> Export Full Backup (JSON)
-          </button>
-          <label className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-700">
-            <Upload className="w-4 h-4" /> Restore Backup (JSON)
-            <input type="file" accept=".json,application/json" onChange={handleRestoreBackup} className="hidden" />
-          </label>
+      {/* Backup & Restore (SUPER_ADMIN only) */}
+      {isSuperAdmin && (
+        <div className="rounded-2xl bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 p-6 space-y-3">
+          <h3 className="text-base font-bold text-slate-900 dark:text-white">
+            Database Backup &amp; Restoration
+          </h3>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Export a full JSON snapshot of questions, answer keys, participants, submissions, and evaluations, or restore from a backup file.
+          </p>
+          <div className="flex flex-wrap gap-3 pt-1">
+            <button
+              type="button"
+              onClick={handleExportBackup}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
+            >
+              <Download className="w-4 h-4" /> Export Full Backup (JSON)
+            </button>
+            <label className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-700">
+              <Upload className="w-4 h-4" /> Restore Backup (JSON)
+              <input type="file" accept=".json,application/json" onChange={handleRestoreBackup} className="hidden" />
+            </label>
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }
