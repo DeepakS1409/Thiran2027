@@ -8,6 +8,7 @@
     "dev": "node --watch index.js",
     "backup": "node scripts/backup.js",
     "migrate:admin": "node scripts/migrateSuperAdmin.js",
+    "audit:data": "node scripts/resetAndRegenerate.js --audit",
     "test": "node tests/sudoku.test.js"
   },
   "keywords": [],
