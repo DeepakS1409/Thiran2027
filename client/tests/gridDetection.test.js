@@ -70,7 +70,7 @@ function drawRect(buf, w, h, x0, y0, x1, y1, val = 20) {
   }
 }
 
-function buildSyntheticA4Sheet({ shadow = false, tiltDeg = 0 } = {}) {
+function buildSyntheticA4Sheet({ shadow = false, tiltDeg = 0, faintInnerLines = false } = {}) {
   const W = 700;
   const H = 990;
   const canvas = createBufferCanvas(W, H, 248);
@@ -89,11 +89,13 @@ function buildSyntheticA4Sheet({ shadow = false, tiltDeg = 0 } = {}) {
   const cell = 50;
 
   for (let k = 0; k <= 9; k++) {
-    const thick = k % 3 === 0 ? 3 : 1;
+    const isBox = k % 3 === 0;
+    const thick = isBox ? 3 : 1;
+    const lineColor = isBox ? 15 : faintInnerLines ? 135 : 25;
     const posY = gy + k * cell;
     const posX = gx + k * cell;
-    drawRect(buf, W, H, gx, posY - Math.floor(thick / 2), gx + gSize, posY + Math.floor(thick / 2), 15);
-    drawRect(buf, W, H, posX - Math.floor(thick / 2), gy, posX + Math.floor(thick / 2), gy + gSize, 15);
+    drawRect(buf, W, H, gx, posY - Math.floor(thick / 2), gx + gSize, posY + Math.floor(thick / 2), lineColor);
+    drawRect(buf, W, H, posX - Math.floor(thick / 2), gy, posX + Math.floor(thick / 2), gy + gSize, lineColor);
   }
 
   // Place ink marks in specific cells across all 9 rows & 9 cols (diagonal + off-diagonal)
@@ -228,4 +230,25 @@ function measureRectifiedCellInk(rectCanvas, x0, y0, x1, y1) {
   const res = detectAndRectifySudokuGrid(blank, bin, 700, 990);
   assert.strictEqual(res.valid, false, 'Blank/unaligned sheet must be rejected');
   console.log('✓ Unaligned/missing grid rejected cleanly (valid: false)');
+}
+
+// 5. Test A4 sheet with faint grey (rgb 135) 1px inner lines (matching PrintPapersPage.jsx)
+{
+  const { canvas, W, H, marked } = buildSyntheticA4Sheet({ faintInnerLines: true });
+  const bin = adaptiveThreshold(gaussianBlur3x3(toGrayscale(canvas._data, W, H), W, H), W, H, 0.10);
+  const res = detectAndRectifySudokuGrid(canvas, bin, W, H);
+  assert.strictEqual(res.valid, true, `Faint inner-line A4 sheet must lock cleanly: ${res.reason}`);
+  for (let r = 0; r < 9; r++) {
+    for (let c = 0; c < 9; c++) {
+      const ink = measureRectifiedCellInk(
+        res.rectifiedGridCanvas,
+        res.vLines[c],
+        res.hLines[r],
+        res.vLines[c + 1],
+        res.hLines[r + 1]
+      );
+      assert.strictEqual(ink > 0.03, marked[r][c], `Faint-line cell (${r},${c}) mismatch`);
+    }
+  }
+  console.log('✓ Faint grey 1px inner-line A4 sheet locked & mapped 81/81 cells accurately');
 }

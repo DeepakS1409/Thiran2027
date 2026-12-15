@@ -27,6 +27,7 @@ export function preprocessSheetImage(
     crop = null,
     autoPerspective = true,
     autoDeskew = true,
+    manualGridCorners = null,
   } = {}
 ) {
   const w = imageElement.naturalWidth || imageElement.width;
@@ -118,9 +119,10 @@ export function preprocessSheetImage(
   const finalBin = adaptiveThreshold(
     gaussianBlur3x3(toGrayscale(finalData.data, curW, curH), curW, curH),
     curW,
-    curH
+    curH,
+    0.10
   );
-  const gridResult = detectAndRectifySudokuGrid(workCanvas, finalBin, curW, curH);
+  const gridResult = detectAndRectifySudokuGrid(workCanvas, finalBin, curW, curH, manualGridCorners);
 
   return {
     canvas: workCanvas,
@@ -129,6 +131,7 @@ export function preprocessSheetImage(
     gridDetected: gridResult.detected,
     gridValid: gridResult.valid,
     gridReason: gridResult.reason,
+    gridCorners: gridResult.corners,
     gridBox: gridResult.gridBox,
     hLines: gridResult.hLines,
     vLines: gridResult.vLines,

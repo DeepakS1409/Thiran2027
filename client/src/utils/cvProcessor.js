@@ -354,55 +354,187 @@ function match10GridLines(peaks, expectedSpanMin, expectedSpanMax) {
 }
 
 /**
- * Detects the 10 horizontal and 10 vertical Sudoku grid lines, validates alignment,
- * and rectifies the grid into a square 720x720 (80px per cell) canvas.
+ * Finds the largest Sudoku-like connected component (outer border + 3x3 mesh)
+ * and returns its 4 corners [TL, TR, BR, BL] in pixel coordinates, or null.
  */
-export function detectAndRectifySudokuGrid(srcCanvas, bin, w, h) {
-  const yStart = Math.floor(h * 0.18);
-  const yEnd = Math.floor(h * 0.92);
-  const xStart = Math.floor(w * 0.04);
-  const xEnd = Math.floor(w * 0.96);
+function findSudokuMeshComponent(bin, w, h) {
+  const yMin = Math.floor(h * 0.22);
+  const yMax = Math.floor(h * 0.94);
+  const xMin = Math.floor(w * 0.02);
+  const xMax = Math.floor(w * 0.98);
 
-  const rowCounts = new Int32Array(h);
-  const colCounts = new Int32Array(w);
+  const visited = new Uint8Array(w * h);
+  const queue = new Int32Array(w * h);
+  let best = null;
+  let bestScore = 0;
 
-  for (let y = yStart; y < yEnd; y++) {
-    let rc = 0;
-    for (let x = xStart; x < xEnd; x++) {
-      if (bin[y * w + x]) {
-        rc++;
-        colCounts[x]++;
+  for (let y = yMin; y < yMax; y += 2) {
+    for (let x = xMin; x < xMax; x += 2) {
+      const startIdx = y * w + x;
+      if (!bin[startIdx] || visited[startIdx]) continue;
+
+      let head = 0;
+      let tail = 0;
+      queue[tail++] = startIdx;
+      visited[startIdx] = 1;
+
+      let minX = x, maxX = x, minY = y, maxY = y;
+      let count = 0;
+      let tl = { v: Infinity, x, y };
+      let tr = { v: -Infinity, x, y };
+      let br = { v: -Infinity, x, y };
+      let bl = { v: Infinity, x, y };
+
+      while (head < tail) {
+        const idx = queue[head++];
+        const py = Math.floor(idx / w);
+        const px = idx - py * w;
+        count++;
+
+        if (px < minX) minX = px;
+        if (px > maxX) maxX = px;
+        if (py < minY) minY = py;
+        if (py > maxY) maxY = py;
+
+        const s1 = px + py;
+        const s2 = px - py;
+        if (s1 < tl.v) tl = { v: s1, x: px, y: py };
+        if (s2 > tr.v) tr = { v: s2, x: px, y: py };
+        if (s1 > br.v) br = { v: s1, x: px, y: py };
+        if (s2 < bl.v) bl = { v: s2, x: px, y: py };
+
+        // 8-connected neighbors within search band
+        for (let dy = -1; dy <= 1; dy++) {
+          const ny = py + dy;
+          if (ny < yMin || ny >= yMax) continue;
+          for (let dx = -1; dx <= 1; dx++) {
+            const nx = px + dx;
+            if (nx < xMin || nx >= xMax) continue;
+            const nIdx = ny * w + nx;
+            if (bin[nIdx] && !visited[nIdx]) {
+              visited[nIdx] = 1;
+              queue[tail++] = nIdx;
+            }
+          }
+        }
+      }
+
+      const bw = maxX - minX + 1;
+      const bh = maxY - minY + 1;
+      const aspect = bw / Math.max(1, bh);
+      const bboxArea = bw * bh;
+
+      // Must be large, roughly square, and sparse (grid lines, not a solid dark blob)
+      if (
+        bw >= w * 0.28 &&
+        bh >= h * 0.20 &&
+        aspect >= 0.65 &&
+        aspect <= 1.45 &&
+        count >= bw * 3 &&
+        count <= bboxArea * 0.45
+      ) {
+        const score = bboxArea;
+        if (score > bestScore) {
+          bestScore = score;
+          best = [
+            { x: tl.x / w, y: tl.y / h },
+            { x: tr.x / w, y: tr.y / h },
+            { x: br.x / w, y: br.y / h },
+            { x: bl.x / w, y: bl.y / h },
+          ];
+        }
       }
     }
-    rowCounts[y] = rc;
   }
 
-  // Smooth 1D profiles slightly (radius 1) to merge 2-3px thick borders
-  const smoothRow = new Float32Array(h);
-  const smoothCol = new Float32Array(w);
-  for (let y = yStart + 1; y < yEnd - 1; y++) {
-    smoothRow[y] = (rowCounts[y - 1] + rowCounts[y] + rowCounts[y + 1]) / 3;
+  return best;
+}
+
+/**
+ * Matches 4 equally-spaced 3x3 thick box lines (0, 3, 6, 9) if thin inner lines are faint.
+ */
+function match4BoxLines(peaks, expectedSpanMin, expectedSpanMax) {
+  if (peaks.length < 4) return null;
+  let best = null;
+  let bestErr = Infinity;
+
+  for (let i = 0; i < peaks.length - 3; i++) {
+    for (let j = i + 3; j < peaks.length; j++) {
+      const span = peaks[j] - peaks[i];
+      if (span < expectedSpanMin || span > expectedSpanMax) continue;
+      const step = span / 3;
+      const m1 = peaks.find((p) => Math.abs(p - (peaks[i] + step)) < step * 0.22);
+      const m2 = peaks.find((p) => Math.abs(p - (peaks[i] + 2 * step)) < step * 0.22);
+      if (m1 !== undefined && m2 !== undefined) {
+        const err =
+          (Math.abs(m1 - (peaks[i] + step)) + Math.abs(m2 - (peaks[i] + 2 * step))) / span;
+        if (err < bestErr) {
+          bestErr = err;
+          best = [peaks[i], m1, m2, peaks[j]];
+        }
+      }
+    }
   }
-  for (let x = xStart + 1; x < xEnd - 1; x++) {
-    smoothCol[x] = (colCounts[x - 1] + colCounts[x] + colCounts[x + 1]) / 3;
+  return best;
+}
+
+/**
+ * Detects the Sudoku grid corners (or uses manualCorners), rectifies into 720x720,
+ * extracts 10x10 lines, and performs strict geometric validation.
+ */
+export function detectAndRectifySudokuGrid(srcCanvas, bin, w, h, manualCorners = null) {
+  let normCorners = manualCorners;
+  let usedMethod = manualCorners ? 'manual' : 'auto';
+
+  if (!normCorners) {
+    // Method 1: Connected-component Sudoku mesh detection
+    normCorners = findSudokuMeshComponent(bin, w, h);
+
+    // Method 2: Projection peak matching (10 lines or 4 thick 3x3 box lines)
+    if (!normCorners) {
+      const yStart = Math.floor(h * 0.22);
+      const yEnd = Math.floor(h * 0.92);
+      const xStart = Math.floor(w * 0.03);
+      const xEnd = Math.floor(w * 0.97);
+
+      const rowCounts = new Int32Array(h);
+      const colCounts = new Int32Array(w);
+      for (let y = yStart; y < yEnd; y++) {
+        let rc = 0;
+        for (let x = xStart; x < xEnd; x++) {
+          if (bin[y * w + x]) {
+            rc++;
+            colCounts[x]++;
+          }
+        }
+        rowCounts[y] = rc;
+      }
+
+      const rowPeaks = findPeaks(rowCounts, yStart, yEnd - 1, (xEnd - xStart) * 0.18, Math.max(6, Math.floor(h / 45)));
+      const colPeaks = findPeaks(colCounts, xStart, xEnd - 1, (yEnd - yStart) * 0.15, Math.max(6, Math.floor(w / 45)));
+
+      const h10 = match10GridLines(rowPeaks, h * 0.22, h * 0.85);
+      const v10 = match10GridLines(colPeaks, w * 0.28, w * 0.92);
+      const h4 = h10 ? [h10[0], h10[3], h10[6], h10[9]] : match4BoxLines(rowPeaks, h * 0.22, h * 0.85);
+      const v4 = v10 ? [v10[0], v10[3], v10[6], v10[9]] : match4BoxLines(colPeaks, w * 0.28, w * 0.92);
+
+      if (h4 && v4) {
+        normCorners = [
+          { x: v4[0] / w, y: h4[0] / h },
+          { x: v4[3] / w, y: h4[0] / h },
+          { x: v4[3] / w, y: h4[3] / h },
+          { x: v4[0] / w, y: h4[3] / h },
+        ];
+      }
+    }
   }
 
-  const minRowVal = (xEnd - xStart) * 0.30;
-  const minColVal = (yEnd - yStart) * 0.25;
-  const minDistY = Math.max(8, Math.floor((yEnd - yStart) / 28));
-  const minDistX = Math.max(8, Math.floor((xEnd - xStart) / 28));
-
-  const rowPeaks = findPeaks(smoothRow, yStart, yEnd - 1, minRowVal, minDistY);
-  const colPeaks = findPeaks(smoothCol, xStart, xEnd - 1, minColVal, minDistX);
-
-  const hLines = match10GridLines(rowPeaks, h * 0.24, h * 0.85);
-  const vLines = match10GridLines(colPeaks, w * 0.30, w * 0.92);
-
-  if (!hLines || !vLines) {
+  if (!normCorners || normCorners.length !== 4) {
     return {
       detected: false,
       valid: false,
-      reason: 'Could not detect all 10×10 Sudoku grid lines. Ensure all 4 grid corners are visible and well-lit.',
+      reason: 'Could not locate all 4 corners of the Sudoku grid. Use "Adjust Corners" or align the sheet.',
+      corners: null,
       gridBox: { x: 0.157, y: 0.299, w: 0.686, h: 0.485 },
       hLines: null,
       vLines: null,
@@ -410,68 +542,45 @@ export function detectAndRectifySudokuGrid(srcCanvas, bin, w, h) {
     };
   }
 
-  const top = hLines[0];
-  const bottom = hLines[9];
-  const left = vLines[0];
-  const right = vLines[9];
-  const gridW = right - left;
-  const gridH = bottom - top;
-  const aspect = gridW / Math.max(1, gridH);
+  // Validate quadrilateral geometry before warping
+  const topW = Math.hypot(normCorners[1].x - normCorners[0].x, normCorners[1].y - normCorners[0].y) * w;
+  const botW = Math.hypot(normCorners[2].x - normCorners[3].x, normCorners[2].y - normCorners[3].y) * w;
+  const leftH = Math.hypot(normCorners[3].x - normCorners[0].x, normCorners[3].y - normCorners[0].y) * h;
+  const rightH = Math.hypot(normCorners[2].x - normCorners[1].x, normCorners[2].y - normCorners[1].y) * h;
+  const avgW = (topW + botW) / 2;
+  const avgH = (leftH + rightH) / 2;
+  const aspect = avgW / Math.max(1, avgH);
 
-  if (aspect < 0.72 || aspect > 1.38) {
+  if (avgW < w * 0.20 || avgH < h * 0.16 || aspect < 0.65 || aspect > 1.45) {
     return {
       detected: false,
       valid: false,
-      reason: `Detected grid aspect ratio (${aspect.toFixed(2)}) is too distorted. Align camera parallel to the paper.`,
-      gridBox: { x: left / w, y: top / h, w: gridW / w, h: gridH / h },
-      hLines,
-      vLines,
+      reason: `Detected grid geometry invalid (aspect ${aspect.toFixed(2)}). Adjust corners manually.`,
+      corners: normCorners,
+      gridBox: {
+        x: Math.min(normCorners[0].x, normCorners[3].x),
+        y: Math.min(normCorners[0].y, normCorners[1].y),
+        w: avgW / w,
+        h: avgH / h,
+      },
+      hLines: null,
+      vLines: null,
       rectifiedGridCanvas: null,
     };
   }
-
-  // Refine 4 outer grid corners on the local edge band to handle slight trapezoid perspective
-  const band = Math.max(6, Math.round(Math.min(gridW, gridH) * 0.04));
-  const findCornerX = (yTarget, xApprox, searchRight) => {
-    let bestX = xApprox;
-    let maxHits = -1;
-    for (let x = Math.max(0, xApprox - band); x <= Math.min(w - 1, xApprox + band); x++) {
-      let hits = 0;
-      for (let dy = 0; dy < Math.min(40, Math.round(gridH * 0.15)); dy++) {
-        const y = searchRight ? Math.min(h - 1, yTarget + dy) : Math.max(0, yTarget - dy);
-        if (bin[y * w + x]) hits++;
-      }
-      if (hits > maxHits) {
-        maxHits = hits;
-        bestX = x;
-      }
-    }
-    return bestX;
-  };
-
-  const tlX = findCornerX(top, left, true);
-  const trX = findCornerX(top, right, true);
-  const blX = findCornerX(bottom, left, false);
-  const brX = findCornerX(bottom, right, false);
-
-  const normCorners = [
-    { x: tlX / w, y: top / h },
-    { x: trX / w, y: top / h },
-    { x: brX / w, y: bottom / h },
-    { x: blX / w, y: bottom / h },
-  ];
 
   // Rectify the Sudoku grid into an exact 720x720 square (80px per cell)
   const RECT_SIZE = 720;
   const rectifiedGridCanvas = warpPerspective(srcCanvas, normCorners, RECT_SIZE, RECT_SIZE);
 
-  // Re-detect exact 10x10 lines inside the rectified 720x720 square
+  // Re-detect & geometrically validate 10x10 grid lines inside rectified 720x720 square
   const rCtx = rectifiedGridCanvas.getContext('2d');
   const rData = rCtx.getImageData(0, 0, RECT_SIZE, RECT_SIZE);
   const rBin = adaptiveThreshold(
     gaussianBlur3x3(toGrayscale(rData.data, RECT_SIZE, RECT_SIZE), RECT_SIZE, RECT_SIZE),
     RECT_SIZE,
-    RECT_SIZE
+    RECT_SIZE,
+    0.09
   );
 
   const rRowCounts = new Int32Array(RECT_SIZE);
@@ -487,24 +596,65 @@ export function detectAndRectifySudokuGrid(srcCanvas, bin, w, h) {
     rRowCounts[y] = rc;
   }
 
-  const rRowPeaks = findPeaks(rRowCounts, 0, RECT_SIZE - 1, RECT_SIZE * 0.35, 50);
-  const rColPeaks = findPeaks(rColCounts, 0, RECT_SIZE - 1, RECT_SIZE * 0.35, 50);
-  const uniformLines = Array.from({ length: 10 }, (_, k) => Math.round((k * RECT_SIZE) / 9));
+  // Snap each of the 10 expected lines (k * 80) to strongest local peak within ±14px
+  const snapLine = (counts, expected) => {
+    let bestPos = Math.min(RECT_SIZE - 1, Math.max(0, Math.round(expected)));
+    let maxVal = -1;
+    for (let p = Math.max(0, Math.round(expected - 14)); p <= Math.min(RECT_SIZE - 1, Math.round(expected + 14)); p++) {
+      if (counts[p] > maxVal) {
+        maxVal = counts[p];
+        bestPos = p;
+      }
+    }
+    return { pos: bestPos, strength: maxVal / RECT_SIZE };
+  };
 
-  const rectHLines = match10GridLines(rRowPeaks, RECT_SIZE * 0.85, RECT_SIZE) || uniformLines;
-  const rectVLines = match10GridLines(rColPeaks, RECT_SIZE * 0.85, RECT_SIZE) || uniformLines;
+  const rectHLines = [];
+  const rectVLines = [];
+  let hStrong = 0;
+  let vStrong = 0;
 
-  // Ensure outer edges align to 0 and RECT_SIZE-1 if matched closely
-  rectHLines[0] = Math.min(rectHLines[0], 10);
-  rectHLines[9] = Math.max(rectHLines[9], RECT_SIZE - 10);
-  rectVLines[0] = Math.min(rectVLines[0], 10);
-  rectVLines[9] = Math.max(rectVLines[9], RECT_SIZE - 10);
+  for (let k = 0; k < 10; k++) {
+    const expected = (k * (RECT_SIZE - 1)) / 9;
+    const hRes = snapLine(rRowCounts, expected);
+    const vRes = snapLine(rColCounts, expected);
+    rectHLines.push(hRes.pos);
+    rectVLines.push(vRes.pos);
+    if (hRes.strength >= 0.25) hStrong++;
+    if (vRes.strength >= 0.25) vStrong++;
+  }
+
+  const geometricallyValid = usedMethod === 'manual' ? hStrong >= 4 && vStrong >= 4 : hStrong >= 7 && vStrong >= 7;
+
+  if (!geometricallyValid) {
+    return {
+      detected: false,
+      valid: false,
+      reason: `Grid lines not geometrically confirmed (${hStrong}/10 horizontal, ${vStrong}/10 vertical). Adjust corners or retake.`,
+      corners: normCorners,
+      gridBox: {
+        x: Math.min(normCorners[0].x, normCorners[3].x),
+        y: Math.min(normCorners[0].y, normCorners[1].y),
+        w: avgW / w,
+        h: avgH / h,
+      },
+      hLines: null,
+      vLines: null,
+      rectifiedGridCanvas: null,
+    };
+  }
 
   return {
     detected: true,
     valid: true,
-    reason: '10×10 Sudoku grid locked and rectified to 720×720.',
-    gridBox: { x: left / w, y: top / h, w: gridW / w, h: gridH / h },
+    reason: `10×10 Sudoku grid locked (${hStrong}/10 H, ${vStrong}/10 V) and rectified to 720×720.`,
+    corners: normCorners,
+    gridBox: {
+      x: Math.min(normCorners[0].x, normCorners[3].x),
+      y: Math.min(normCorners[0].y, normCorners[1].y),
+      w: avgW / w,
+      h: avgH / h,
+    },
     hLines: rectHLines,
     vLines: rectVLines,
     rectifiedGridCanvas,

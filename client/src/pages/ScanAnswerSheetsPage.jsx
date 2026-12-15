@@ -45,12 +45,17 @@ export default function ScanAnswerSheetsPage() {
   const [autoDeskew, setAutoDeskew] = useState(true);
   const [showCrop, setShowCrop] = useState(false);
   const [cropMargins, setCropMargins] = useState({ top: 0, bottom: 0, left: 0, right: 0 });
+  const [adjustCorners, setAdjustCorners] = useState(false);
+  const [manualCorners, setManualCorners] = useState(null);
+  const [draggingCornerIdx, setDraggingCornerIdx] = useState(null);
+  const previewBoxRef = useRef(null);
   const [cvMeta, setCvMeta] = useState({
     paperDetected: false,
     detectedSkewDeg: 0,
     gridDetected: false,
     gridValid: false,
     gridReason: '',
+    gridCorners: null,
     gridBox: { x: 0.157, y: 0.299, w: 0.686, h: 0.485 },
     rectifiedGridUrl: '',
   });
@@ -125,7 +130,25 @@ export default function ScanAnswerSheetsPage() {
     document.addEventListener('visibilitychange', handleVisibility);
     window.addEventListener('pagehide', stopCamera);
 
-    return () => {
+    const handleCornerPointerMove = (e) => {
+    if (draggingCornerIdx === null || !previewBoxRef.current) return;
+    const rect = previewBoxRef.current.getBoundingClientRect();
+    const nx = Math.min(0.98, Math.max(0.02, (e.clientX - rect.left) / rect.width));
+    const ny = Math.min(0.98, Math.max(0.02, (e.clientY - rect.top) / rect.height));
+    const base = manualCorners ||
+      cvMeta.gridCorners || [
+        { x: 0.16, y: 0.30 },
+        { x: 0.84, y: 0.30 },
+        { x: 0.84, y: 0.78 },
+        { x: 0.16, y: 0.78 },
+      ];
+    const next = base.map((pt, idx) => (idx === draggingCornerIdx ? { x: nx, y: ny } : pt));
+    setManualCorners(next);
+  };
+
+  const overlayCorners = manualCorners || cvMeta.gridCorners;
+
+  return () => {
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('pagehide', stopCamera);
       stopCamera();
@@ -159,6 +182,7 @@ export default function ScanAnswerSheetsPage() {
       crop: getCropRect(),
       autoPerspective,
       autoDeskew,
+      manualGridCorners: manualCorners,
     });
     setProcessedDataUrl(res.canvas.toDataURL('image/png'));
     setCvMeta({
@@ -167,11 +191,12 @@ export default function ScanAnswerSheetsPage() {
       gridDetected: res.gridDetected,
       gridValid: res.gridValid,
       gridReason: res.gridReason,
+      gridCorners: res.gridCorners,
       gridBox: res.gridBox,
       rectifiedGridUrl: res.rectifiedGridCanvas ? res.rectifiedGridCanvas.toDataURL('image/png') : '',
     });
     setQualityReport(assessImageQuality(res.canvas, res));
-  }, [rawImageUrl, rotationDeg, contrastBoost, autoPerspective, autoDeskew, cropMargins]);
+  }, [rawImageUrl, rotationDeg, contrastBoost, autoPerspective, autoDeskew, cropMargins, manualCorners]);
 
   const startCamera = async (preferredDeviceId = '') => {
     setCameraError('');
@@ -344,6 +369,7 @@ export default function ScanAnswerSheetsPage() {
         crop: getCropRect(),
         autoPerspective,
         autoDeskew,
+        manualGridCorners: manualCorners,
       });
       setProcessedDataUrl(pre.canvas.toDataURL('image/png'));
       setCvMeta({
@@ -352,6 +378,7 @@ export default function ScanAnswerSheetsPage() {
         gridDetected: pre.gridDetected,
         gridValid: pre.gridValid,
         gridReason: pre.gridReason,
+        gridCorners: pre.gridCorners,
         gridBox: pre.gridBox,
         rectifiedGridUrl: pre.rectifiedGridCanvas ? pre.rectifiedGridCanvas.toDataURL('image/png') : '',
       });
@@ -532,6 +559,24 @@ export default function ScanAnswerSheetsPage() {
     toast.info(`Loaded ${item.registerNumber} (${item.questionId}) for retry.`);
   };
 
+  const handleCornerPointerMove = (e) => {
+    if (draggingCornerIdx === null || !previewBoxRef.current) return;
+    const rect = previewBoxRef.current.getBoundingClientRect();
+    const nx = Math.min(0.98, Math.max(0.02, (e.clientX - rect.left) / rect.width));
+    const ny = Math.min(0.98, Math.max(0.02, (e.clientY - rect.top) / rect.height));
+    const base = manualCorners ||
+      cvMeta.gridCorners || [
+        { x: 0.16, y: 0.30 },
+        { x: 0.84, y: 0.30 },
+        { x: 0.84, y: 0.78 },
+        { x: 0.16, y: 0.78 },
+      ];
+    const next = base.map((pt, idx) => (idx === draggingCornerIdx ? { x: nx, y: ny } : pt));
+    setManualCorners(next);
+  };
+
+  const overlayCorners = manualCorners || cvMeta.gridCorners;
+
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -655,11 +700,65 @@ export default function ScanAnswerSheetsPage() {
 
           {processedDataUrl ? (
             <div className="space-y-3">
-              <img
-                src={processedDataUrl}
-                alt="Processed Answer Sheet"
-                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 max-h-80 object-contain bg-slate-100 dark:bg-slate-900"
-              />
+              <div
+                ref={previewBoxRef}
+                onPointerMove={handleCornerPointerMove}
+                onPointerUp={() => setDraggingCornerIdx(null)}
+                onPointerLeave={() => setDraggingCornerIdx(null)}
+                className="relative w-full rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden bg-slate-100 dark:bg-slate-900 select-none touch-none"
+              >
+                <img
+                  src={processedDataUrl}
+                  alt="Processed Answer Sheet"
+                  className="w-full block object-contain pointer-events-none"
+                />
+                {overlayCorners && (
+                  <svg
+                    viewBox="0 0 100 100"
+                    preserveAspectRatio="none"
+                    className="absolute inset-0 w-full h-full"
+                  >
+                    {/* Interpolated 10x10 Grid Overlay */}
+                    {Array.from({ length: 10 }, (_, k) => {
+                      const t = k / 9;
+                      const hx1 = overlayCorners[0].x + (overlayCorners[3].x - overlayCorners[0].x) * t;
+                      const hy1 = overlayCorners[0].y + (overlayCorners[3].y - overlayCorners[0].y) * t;
+                      const hx2 = overlayCorners[1].x + (overlayCorners[2].x - overlayCorners[1].x) * t;
+                      const hy2 = overlayCorners[1].y + (overlayCorners[2].y - overlayCorners[1].y) * t;
+                      const vx1 = overlayCorners[0].x + (overlayCorners[1].x - overlayCorners[0].x) * t;
+                      const vy1 = overlayCorners[0].y + (overlayCorners[1].y - overlayCorners[0].y) * t;
+                      const vx2 = overlayCorners[3].x + (overlayCorners[2].x - overlayCorners[3].x) * t;
+                      const vy2 = overlayCorners[3].y + (overlayCorners[2].y - overlayCorners[3].y) * t;
+                      const strokeColor = cvMeta.gridValid ? '#10b981' : '#f59e0b';
+                      const width = k % 3 === 0 ? '0.45' : '0.2';
+                      return (
+                        <g key={k}>
+                          <line x1={hx1 * 100} y1={hy1 * 100} x2={hx2 * 100} y2={hy2 * 100} stroke={strokeColor} strokeWidth={width} strokeOpacity="0.85" />
+                          <line x1={vx1 * 100} y1={vy1 * 100} x2={vx2 * 100} y2={vy2 * 100} stroke={strokeColor} strokeWidth={width} strokeOpacity="0.85" />
+                        </g>
+                      );
+                    })}
+                    {/* Draggable 4 Corner Handles when Adjust Corners is active */}
+                    {adjustCorners &&
+                      overlayCorners.map((pt, idx) => (
+                        <circle
+                          key={idx}
+                          cx={pt.x * 100}
+                          cy={pt.y * 100}
+                          r="2.4"
+                          fill="#06b6d4"
+                          stroke="#ffffff"
+                          strokeWidth="0.6"
+                          className="cursor-move"
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            setDraggingCornerIdx(idx);
+                          }}
+                        />
+                      ))}
+                  </svg>
+                )}
+              </div>
 
               {/* CV Telemetry Badges */}
               <div className="flex flex-wrap gap-1.5">
@@ -712,6 +811,39 @@ export default function ScanAnswerSheetsPage() {
                       className="flex-1"
                     />
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!adjustCorners && !manualCorners && !cvMeta.gridCorners) {
+                        setManualCorners([
+                          { x: 0.16, y: 0.30 },
+                          { x: 0.84, y: 0.30 },
+                          { x: 0.84, y: 0.78 },
+                          { x: 0.16, y: 0.78 },
+                        ]);
+                      }
+                      setAdjustCorners((a) => !a);
+                    }}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-medium ${
+                      adjustCorners
+                        ? 'bg-cyan-600 text-white border-cyan-600'
+                        : 'border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {adjustCorners ? 'Done Corners' : 'Adjust Corners'}
+                  </button>
+                  {manualCorners && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setManualCorners(null);
+                        setAdjustCorners(false);
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800"
+                    >
+                      Auto-Detect
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setShowCrop((s) => !s)}
