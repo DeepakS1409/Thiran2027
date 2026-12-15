@@ -6,7 +6,7 @@ import {
   detectPaperBoundary,
   warpPerspective,
   estimateSkewAngle,
-  detectSudokuGridBounds,
+  detectAndRectifySudokuGrid,
   decodeSheetQR,
 } from './cvProcessor';
 
@@ -15,9 +15,9 @@ import {
  * 1. Optional user crop
  * 2. Optional automatic paper boundary detection + perspective warp
  * 3. Noise reduction (3x3 Gaussian) + adaptive thresholding
- * 4. Optional automatic skew/rotation correction + manual rotation
- * 5. Contrast enhancement
- * 6. Sudoku 9x9 grid boundary detection
+ * 4. Skew estimation & rotation correction (-detectedSkewDeg + manual rotationDeg)
+ * 5. Mild contrast normalization (preserving local detail for shadows)
+ * 6. 10x10 Sudoku grid line detection & 720x720 square rectification
  */
 export function preprocessSheetImage(
   imageElement,
@@ -45,7 +45,6 @@ export function preprocessSheetImage(
   wctx.fillRect(0, 0, sw, sh);
   wctx.drawImage(imageElement, sx, sy, sw, sh, 0, 0, sw, sh);
 
-  // Downscale slightly for fast CV analysis if huge (>1800px wide)
   const maxDim = 1500;
   if (sw > maxDim || sh > maxDim) {
     const scale = Math.min(maxDim / sw, maxDim / sh);
@@ -73,7 +72,6 @@ export function preprocessSheetImage(
     }
   }
 
-  // Noise reduction & adaptive thresholding for skew + grid detection
   const curW = workCanvas.width;
   const curH = workCanvas.height;
   const curData = wctx.getImageData(0, 0, curW, curH);
@@ -85,7 +83,8 @@ export function preprocessSheetImage(
     detectedSkewDeg = estimateSkewAngle(bin, curW, curH);
   }
 
-  const totalRotation = rotationDeg + detectedSkewDeg;
+  // Negate detected clockwise skew to straighten upright
+  const totalRotation = rotationDeg - detectedSkewDeg;
   if (Math.abs(totalRotation) > 0.2) {
     const rotCanvas = document.createElement('canvas');
     rotCanvas.width = curW;
@@ -105,7 +104,8 @@ export function preprocessSheetImage(
     const data = imgData.data;
     for (let i = 0; i < data.length; i += 4) {
       const gray = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
-      const boosted = gray < 150 ? Math.max(0, gray * 0.6) : Math.min(255, gray * 1.18);
+      // Gentle stretch that avoids crushing shadowed strokes
+      const boosted = Math.max(0, Math.min(255, (gray - 128) * 1.2 + 128));
       data[i] = boosted;
       data[i + 1] = boosted;
       data[i + 2] = boosted;
@@ -113,38 +113,133 @@ export function preprocessSheetImage(
     wctx.putImageData(imgData, 0, 0);
   }
 
-  // Re-run grid detection on final straightened/contrast-enhanced canvas
+  // Detect 10x10 grid lines and rectify Sudoku grid into 720x720 square
   const finalData = wctx.getImageData(0, 0, curW, curH);
   const finalBin = adaptiveThreshold(
     gaussianBlur3x3(toGrayscale(finalData.data, curW, curH), curW, curH),
     curW,
     curH
   );
-  const { detected: gridDetected, gridBox } = detectSudokuGridBounds(finalBin, curW, curH);
+  const gridResult = detectAndRectifySudokuGrid(workCanvas, finalBin, curW, curH);
 
   return {
     canvas: workCanvas,
     paperDetected,
     detectedSkewDeg,
-    gridDetected,
-    gridBox,
+    gridDetected: gridResult.detected,
+    gridValid: gridResult.valid,
+    gridReason: gridResult.reason,
+    gridBox: gridResult.gridBox,
+    hLines: gridResult.hLines,
+    vLines: gridResult.vLines,
+    rectifiedGridCanvas: gridResult.rectifiedGridCanvas,
   };
 }
 
 /**
- * Measures dark ink ratio in the inner region of a cell canvas.
+ * Extracts, adaptively binarizes, despeckles, and centers a single Sudoku cell
+ * from the rectified 720x720 grid canvas using detected line coordinates.
  */
-function measureCellInk(cellCanvas) {
-  const ctx = cellCanvas.getContext('2d');
-  const { width, height } = cellCanvas;
-  const { data } = ctx.getImageData(0, 0, width, height);
-  let darkPixels = 0;
-  const total = width * height;
-  for (let i = 0; i < data.length; i += 4) {
-    const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
-    if (lum < 145) darkPixels++;
+export function prepareCellForOCR(rectifiedGridCanvas, x0, y0, x1, y1) {
+  const cellW = Math.max(16, x1 - x0);
+  const cellH = Math.max(16, y1 - y0);
+  // Trim 14% inner margin to exclude grid border lines
+  const padX = Math.max(4, Math.round(cellW * 0.14));
+  const padY = Math.max(4, Math.round(cellH * 0.14));
+
+  const sx = Math.max(0, x0 + padX);
+  const sy = Math.max(0, y0 + padY);
+  const sw = Math.max(10, cellW - padX * 2);
+  const sh = Math.max(10, cellH - padY * 2);
+
+  const rawCanvas = document.createElement('canvas');
+  rawCanvas.width = sw;
+  rawCanvas.height = sh;
+  const rctx = rawCanvas.getContext('2d');
+  rctx.drawImage(rectifiedGridCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
+
+  const imgData = rctx.getImageData(0, 0, sw, sh);
+  const gray = gaussianBlur3x3(toGrayscale(imgData.data, sw, sh), sw, sh);
+  const bin = adaptiveThreshold(gray, sw, sh, 0.14);
+
+  // Despeckle: remove isolated single dark pixels with < 2 dark neighbors
+  const clean = new Uint8Array(sw * sh);
+  let darkCount = 0;
+  let minX = sw;
+  let minY = sh;
+  let maxX = -1;
+  let maxY = -1;
+
+  for (let y = 1; y < sh - 1; y++) {
+    for (let x = 1; x < sw - 1; x++) {
+      const idx = y * sw + x;
+      if (!bin[idx]) continue;
+      let neighbors = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          if (dx === 0 && dy === 0) continue;
+          if (bin[(y + dy) * sw + (x + dx)]) neighbors++;
+        }
+      }
+      if (neighbors >= 2) {
+        clean[idx] = 1;
+        darkCount++;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
   }
-  return darkPixels / total;
+
+  const total = sw * sh;
+  const inkRatio = darkCount / total;
+
+  // Empty cell
+  if (darkCount === 0 || inkRatio < 0.018) {
+    return { status: 'empty', inkRatio, cellCanvas: null };
+  }
+
+  const boxW = maxX - minX + 1;
+  const boxH = maxY - minY + 1;
+
+  // Smudge or tiny noise speck -> mark uncertain rather than assuming 0
+  if (inkRatio >= 0.70 || (boxW < 4 && boxH < 6)) {
+    return { status: 'uncertain', inkRatio, cellCanvas: null };
+  }
+
+  // Render clean binary digit centered in a 64x64 white-padded canvas
+  const binCanvas = document.createElement('canvas');
+  binCanvas.width = sw;
+  binCanvas.height = sh;
+  const bctx = binCanvas.getContext('2d');
+  const outImg = bctx.createImageData(sw, sh);
+  for (let i = 0; i < clean.length; i++) {
+    const val = clean[i] ? 0 : 255;
+    outImg.data[i * 4] = val;
+    outImg.data[i * 4 + 1] = val;
+    outImg.data[i * 4 + 2] = val;
+    outImg.data[i * 4 + 3] = 255;
+  }
+  bctx.putImageData(outImg, 0, 0);
+
+  const outCanvas = document.createElement('canvas');
+  outCanvas.width = 64;
+  outCanvas.height = 64;
+  const octx = outCanvas.getContext('2d');
+  octx.fillStyle = '#ffffff';
+  octx.fillRect(0, 0, 64, 64);
+
+  const targetBox = 44;
+  const scale = Math.min(targetBox / boxW, targetBox / boxH);
+  const dw = Math.max(1, Math.round(boxW * scale));
+  const dh = Math.max(1, Math.round(boxH * scale));
+  const dx = Math.round((64 - dw) / 2);
+  const dy = Math.round((64 - dh) / 2);
+
+  octx.drawImage(binCanvas, minX, minY, boxW, boxH, dx, dy, dw, dh);
+
+  return { status: 'digit', inkRatio, cellCanvas: outCanvas };
 }
 
 function extractField(text, regex) {
@@ -153,14 +248,26 @@ function extractField(text, regex) {
 }
 
 /**
- * Runs QR decoding, header OCR (participant details), and 9x9 cell digit OCR.
+ * Runs QR decoding, header OCR (participant details), and exact 81-cell digit OCR
+ * using the rectified 720x720 grid and detected 10x10 boundaries.
  */
 export async function analyzeAnswerSheet({
   processedCanvas,
-  gridBox = { x: 0.157, y: 0.299, w: 0.686, h: 0.485 },
+  rectifiedGridCanvas,
+  hLines,
+  vLines,
+  gridValid = false,
+  gridReason = '',
   givenPuzzle = null,
   onProgress = () => {},
 }) {
+  if (!gridValid || !rectifiedGridCanvas || !hLines || !vLines) {
+    throw new Error(
+      gridReason ||
+        'Sudoku grid boundaries could not be reliably locked. Please retake or adjust rotation/crop so all 4 grid corners are clear.'
+    );
+  }
+
   onProgress('Decoding QR code & initializing OCR...');
   const qrResult = decodeSheetQR(processedCanvas);
 
@@ -214,79 +321,55 @@ export async function analyzeAnswerSheet({
       /Department\s*[:\-]?\s*([A-Za-z &.-]{2,30})/i
     );
 
-    // 2. Recognize 9x9 Sudoku grid cells
+    // 2. Recognize all 81 cells individually from rectifiedGridCanvas using hLines[0..9] and vLines[0..9]
     await worker.setParameters({
       tessedit_char_whitelist: '123456789',
       tessedit_pageseg_mode: '10',
     });
 
-    const gx = Math.round(gridBox.x * processedCanvas.width);
-    const gy = Math.round(gridBox.y * processedCanvas.height);
-    const gw = Math.round(gridBox.w * processedCanvas.width);
-    const gh = Math.round(gridBox.h * processedCanvas.height);
-
-    const cellW = gw / 9;
-    const cellH = gh / 9;
-
     const recognizedGrid = Array.from({ length: 9 }, () => Array(9).fill(0));
     const confidenceGrid = Array.from({ length: 9 }, () => Array(9).fill(100));
 
-    let scannedCells = 0;
     for (let r = 0; r < 9; r++) {
+      onProgress(`Recognizing Sudoku row ${r + 1} of 9...`);
       for (let c = 0; c < 9; c++) {
-        scannedCells++;
-        if (scannedCells % 9 === 0) {
-          onProgress(`Recognizing Sudoku cells (Row ${r + 1}/9)...`);
-        }
-
         if (givenPuzzle && givenPuzzle[r]?.[c] > 0) {
           recognizedGrid[r][c] = givenPuzzle[r][c];
           confidenceGrid[r][c] = 100;
           continue;
         }
 
-        const marginX = cellW * 0.17;
-        const marginY = cellH * 0.17;
-        const sx = Math.max(0, Math.round(gx + c * cellW + marginX));
-        const sy = Math.max(0, Math.round(gy + r * cellH + marginY));
-        const sw = Math.max(12, Math.round(cellW - marginX * 2));
-        const sh = Math.max(12, Math.round(cellH - marginY * 2));
+        const prepared = prepareCellForOCR(
+          rectifiedGridCanvas,
+          vLines[c],
+          hLines[r],
+          vLines[c + 1],
+          hLines[r + 1]
+        );
 
-        const cellCanvas = document.createElement('canvas');
-        cellCanvas.width = 64;
-        cellCanvas.height = 64;
-        const cctx = cellCanvas.getContext('2d');
-        cctx.fillStyle = '#ffffff';
-        cctx.fillRect(0, 0, 64, 64);
-        cctx.drawImage(processedCanvas, sx, sy, sw, sh, 6, 6, 52, 52);
-
-        const inkRatio = measureCellInk(cellCanvas);
-
-        // Clean empty cell (below ink threshold)
-        if (inkRatio <= 0.024) {
+        if (prepared.status === 'empty') {
           recognizedGrid[r][c] = 0;
           confidenceGrid[r][c] = 100;
           continue;
         }
 
-        // Ambiguous smudge / too dense (>72% dark) -> do not assume 0, flag low confidence
-        if (inkRatio >= 0.72) {
+        if (prepared.status === 'uncertain' || !prepared.cellCanvas) {
           recognizedGrid[r][c] = 0;
           confidenceGrid[r][c] = 35;
           continue;
         }
 
-        const res = await worker.recognize(cellCanvas);
+        const res = await worker.recognize(prepared.cellCanvas);
         const digitStr = (res.data.text || '').replace(/[^1-9]/g, '');
         if (digitStr.length === 1) {
-          recognizedGrid[r][c] = parseInt(digitStr, 10);
+          recognizedGrid[r][c] = parseInt(digitStr[0], 10);
           confidenceGrid[r][c] = Math.round(res.data.confidence || 0);
         } else if (digitStr.length > 1) {
-          // Multiple digits detected -> ambiguous handwriting
+          // Ambiguous multi-digit or overwritten handwriting
           recognizedGrid[r][c] = parseInt(digitStr[0], 10);
           confidenceGrid[r][c] = Math.min(55, Math.round(res.data.confidence || 50));
         } else {
-          // Ink clearly present, but OCR failed to classify digit -> flag uncertain
+          // Ink present but OCR could not classify digit
           recognizedGrid[r][c] = 0;
           confidenceGrid[r][c] = 40;
         }

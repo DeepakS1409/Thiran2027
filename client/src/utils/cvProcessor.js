@@ -282,14 +282,86 @@ export function estimateSkewAngle(bin, w, h) {
 }
 
 /**
- * Detects the 9x9 Sudoku grid bounding box via horizontal & vertical dark-line projection profiles.
- * Returns normalized { x, y, w, h } and detected flag.
+ * Finds local peak indices in a 1D projection array above `minVal` with `minDist` spacing.
  */
-export function detectSudokuGridBounds(bin, w, h) {
-  const yStart = Math.floor(h * 0.22);
-  const yEnd = Math.floor(h * 0.88);
-  const xStart = Math.floor(w * 0.06);
-  const xEnd = Math.floor(w * 0.94);
+function findPeaks(arr, start, end, minVal, minDist) {
+  const candidates = [];
+  for (let i = start; i <= end; i++) {
+    if (arr[i] >= minVal) {
+      candidates.push({ idx: i, val: arr[i] });
+    }
+  }
+  candidates.sort((a, b) => b.val - a.val);
+  const selected = [];
+  for (const c of candidates) {
+    if (selected.every((s) => Math.abs(s - c.idx) >= minDist)) {
+      selected.push(c.idx);
+    }
+  }
+  return selected.sort((a, b) => a - b);
+}
+
+/**
+ * Given sorted peak positions, finds the best sequence of 10 evenly-spaced lines
+ * representing a 9x9 Sudoku grid (0..9).
+ */
+function match10GridLines(peaks, expectedSpanMin, expectedSpanMax) {
+  if (peaks.length < 10) return null;
+  let best = null;
+  let bestErr = Infinity;
+
+  for (let i = 0; i < peaks.length - 9; i++) {
+    for (let j = i + 9; j < peaks.length; j++) {
+      const span = peaks[j] - peaks[i];
+      if (span < expectedSpanMin || span > expectedSpanMax) continue;
+
+      const step = span / 9;
+      const matched = [peaks[i]];
+      let totalErr = 0;
+      let ok = true;
+
+      for (let k = 1; k < 9; k++) {
+        const target = peaks[i] + k * step;
+        let closest = -1;
+        let minDiff = step * 0.28;
+        for (const p of peaks) {
+          const d = Math.abs(p - target);
+          if (d < minDiff) {
+            minDiff = d;
+            closest = p;
+          }
+        }
+        if (closest === -1) {
+          ok = false;
+          break;
+        }
+        matched.push(closest);
+        totalErr += minDiff;
+      }
+
+      if (ok) {
+        matched.push(peaks[j]);
+        const normErr = totalErr / span;
+        if (normErr < bestErr) {
+          bestErr = normErr;
+          best = matched;
+        }
+      }
+    }
+  }
+
+  return best;
+}
+
+/**
+ * Detects the 10 horizontal and 10 vertical Sudoku grid lines, validates alignment,
+ * and rectifies the grid into a square 720x720 (80px per cell) canvas.
+ */
+export function detectAndRectifySudokuGrid(srcCanvas, bin, w, h) {
+  const yStart = Math.floor(h * 0.18);
+  const yEnd = Math.floor(h * 0.92);
+  const xStart = Math.floor(w * 0.04);
+  const xEnd = Math.floor(w * 0.96);
 
   const rowCounts = new Int32Array(h);
   const colCounts = new Int32Array(w);
@@ -305,40 +377,179 @@ export function detectSudokuGridBounds(bin, w, h) {
     rowCounts[y] = rc;
   }
 
-  const minRowLine = (xEnd - xStart) * 0.38;
-  const minColLine = (yEnd - yStart) * 0.32;
+  // Smooth 1D profiles slightly (radius 1) to merge 2-3px thick borders
+  const smoothRow = new Float32Array(h);
+  const smoothCol = new Float32Array(w);
+  for (let y = yStart + 1; y < yEnd - 1; y++) {
+    smoothRow[y] = (rowCounts[y - 1] + rowCounts[y] + rowCounts[y + 1]) / 3;
+  }
+  for (let x = xStart + 1; x < xEnd - 1; x++) {
+    smoothCol[x] = (colCounts[x - 1] + colCounts[x] + colCounts[x + 1]) / 3;
+  }
 
-  let top = -1;
-  let bottom = -1;
+  const minRowVal = (xEnd - xStart) * 0.30;
+  const minColVal = (yEnd - yStart) * 0.25;
+  const minDistY = Math.max(8, Math.floor((yEnd - yStart) / 28));
+  const minDistX = Math.max(8, Math.floor((xEnd - xStart) / 28));
+
+  const rowPeaks = findPeaks(smoothRow, yStart, yEnd - 1, minRowVal, minDistY);
+  const colPeaks = findPeaks(smoothCol, xStart, xEnd - 1, minColVal, minDistX);
+
+  const hLines = match10GridLines(rowPeaks, h * 0.24, h * 0.85);
+  const vLines = match10GridLines(colPeaks, w * 0.30, w * 0.92);
+
+  if (!hLines || !vLines) {
+    return {
+      detected: false,
+      valid: false,
+      reason: 'Could not detect all 10×10 Sudoku grid lines. Ensure all 4 grid corners are visible and well-lit.',
+      gridBox: { x: 0.157, y: 0.299, w: 0.686, h: 0.485 },
+      hLines: null,
+      vLines: null,
+      rectifiedGridCanvas: null,
+    };
+  }
+
+  const top = hLines[0];
+  const bottom = hLines[9];
+  const left = vLines[0];
+  const right = vLines[9];
+  const gridW = right - left;
+  const gridH = bottom - top;
+  const aspect = gridW / Math.max(1, gridH);
+
+  if (aspect < 0.72 || aspect > 1.38) {
+    return {
+      detected: false,
+      valid: false,
+      reason: `Detected grid aspect ratio (${aspect.toFixed(2)}) is too distorted. Align camera parallel to the paper.`,
+      gridBox: { x: left / w, y: top / h, w: gridW / w, h: gridH / h },
+      hLines,
+      vLines,
+      rectifiedGridCanvas: null,
+    };
+  }
+
+  // Refine 4 outer grid corners on the local edge band to handle slight trapezoid perspective
+  const band = Math.max(6, Math.round(Math.min(gridW, gridH) * 0.04));
+  const findCornerX = (yTarget, xApprox, searchRight) => {
+    let bestX = xApprox;
+    let maxHits = -1;
+    for (let x = Math.max(0, xApprox - band); x <= Math.min(w - 1, xApprox + band); x++) {
+      let hits = 0;
+      for (let dy = 0; dy < Math.min(40, Math.round(gridH * 0.15)); dy++) {
+        const y = searchRight ? Math.min(h - 1, yTarget + dy) : Math.max(0, yTarget - dy);
+        if (bin[y * w + x]) hits++;
+      }
+      if (hits > maxHits) {
+        maxHits = hits;
+        bestX = x;
+      }
+    }
+    return bestX;
+  };
+
+  const tlX = findCornerX(top, left, true);
+  const trX = findCornerX(top, right, true);
+  const blX = findCornerX(bottom, left, false);
+  const brX = findCornerX(bottom, right, false);
+
+  const normCorners = [
+    { x: tlX / w, y: top / h },
+    { x: trX / w, y: top / h },
+    { x: brX / w, y: bottom / h },
+    { x: blX / w, y: bottom / h },
+  ];
+
+  // Rectify the Sudoku grid into an exact 720x720 square (80px per cell)
+  const RECT_SIZE = 720;
+  const rectifiedGridCanvas = warpPerspective(srcCanvas, normCorners, RECT_SIZE, RECT_SIZE);
+
+  // Re-detect exact 10x10 lines inside the rectified 720x720 square
+  const rCtx = rectifiedGridCanvas.getContext('2d');
+  const rData = rCtx.getImageData(0, 0, RECT_SIZE, RECT_SIZE);
+  const rBin = adaptiveThreshold(
+    gaussianBlur3x3(toGrayscale(rData.data, RECT_SIZE, RECT_SIZE), RECT_SIZE, RECT_SIZE),
+    RECT_SIZE,
+    RECT_SIZE
+  );
+
+  const rRowCounts = new Int32Array(RECT_SIZE);
+  const rColCounts = new Int32Array(RECT_SIZE);
+  for (let y = 0; y < RECT_SIZE; y++) {
+    let rc = 0;
+    for (let x = 0; x < RECT_SIZE; x++) {
+      if (rBin[y * RECT_SIZE + x]) {
+        rc++;
+        rColCounts[x]++;
+      }
+    }
+    rRowCounts[y] = rc;
+  }
+
+  const rRowPeaks = findPeaks(rRowCounts, 0, RECT_SIZE - 1, RECT_SIZE * 0.35, 50);
+  const rColPeaks = findPeaks(rColCounts, 0, RECT_SIZE - 1, RECT_SIZE * 0.35, 50);
+  const uniformLines = Array.from({ length: 10 }, (_, k) => Math.round((k * RECT_SIZE) / 9));
+
+  const rectHLines = match10GridLines(rRowPeaks, RECT_SIZE * 0.85, RECT_SIZE) || uniformLines;
+  const rectVLines = match10GridLines(rColPeaks, RECT_SIZE * 0.85, RECT_SIZE) || uniformLines;
+
+  // Ensure outer edges align to 0 and RECT_SIZE-1 if matched closely
+  rectHLines[0] = Math.min(rectHLines[0], 10);
+  rectHLines[9] = Math.max(rectHLines[9], RECT_SIZE - 10);
+  rectVLines[0] = Math.min(rectVLines[0], 10);
+  rectVLines[9] = Math.max(rectVLines[9], RECT_SIZE - 10);
+
+  return {
+    detected: true,
+    valid: true,
+    reason: '10×10 Sudoku grid locked and rectified to 720×720.',
+    gridBox: { x: left / w, y: top / h, w: gridW / w, h: gridH / h },
+    hLines: rectHLines,
+    vLines: rectVLines,
+    rectifiedGridCanvas,
+  };
+}
+
+/**
+ * Legacy wrapper preserved for compatibility.
+ */
+export function detectSudokuGridBounds(bin, w, h) {
+  const yStart = Math.floor(h * 0.28);
+  const yEnd = Math.floor(h * 0.90);
+  const xStart = Math.floor(w * 0.04);
+  const xEnd = Math.floor(w * 0.96);
+
+  const rowCounts = new Int32Array(h);
+  const colCounts = new Int32Array(w);
   for (let y = yStart; y < yEnd; y++) {
-    if (rowCounts[y] >= minRowLine) {
-      if (top === -1) top = y;
-      bottom = y;
+    let rc = 0;
+    for (let x = xStart; x < xEnd; x++) {
+      if (bin[y * w + x]) {
+        rc++;
+        colCounts[x]++;
+      }
     }
+    rowCounts[y] = rc;
   }
 
-  let left = -1;
-  let right = -1;
-  for (let x = xStart; x < xEnd; x++) {
-    if (colCounts[x] >= minColLine) {
-      if (left === -1) left = x;
-      right = x;
-    }
-  }
+  const rowPeaks = findPeaks(rowCounts, yStart, yEnd - 1, (xEnd - xStart) * 0.30, 8);
+  const colPeaks = findPeaks(colCounts, xStart, xEnd - 1, (yEnd - yStart) * 0.25, 8);
+  const hLines = match10GridLines(rowPeaks, h * 0.24, h * 0.85);
+  const vLines = match10GridLines(colPeaks, w * 0.30, w * 0.92);
 
-  if (top !== -1 && bottom - top > h * 0.25 && left !== -1 && right - left > w * 0.35) {
+  if (hLines && vLines) {
     return {
       detected: true,
       gridBox: {
-        x: left / w,
-        y: top / h,
-        w: (right - left) / w,
-        h: (bottom - top) / h,
+        x: vLines[0] / w,
+        y: hLines[0] / h,
+        w: (vLines[9] - vLines[0]) / w,
+        h: (hLines[9] - hLines[0]) / h,
       },
     };
   }
 
-  // Fallback to A4 printed template proportions
   return {
     detected: false,
     gridBox: { x: 0.157, y: 0.299, w: 0.686, h: 0.485 },

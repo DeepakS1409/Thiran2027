@@ -49,7 +49,10 @@ export default function ScanAnswerSheetsPage() {
     paperDetected: false,
     detectedSkewDeg: 0,
     gridDetected: false,
+    gridValid: false,
+    gridReason: '',
     gridBox: { x: 0.157, y: 0.299, w: 0.686, h: 0.485 },
+    rectifiedGridUrl: '',
   });
 
   const [ocrBusy, setOcrBusy] = useState(false);
@@ -162,7 +165,10 @@ export default function ScanAnswerSheetsPage() {
       paperDetected: res.paperDetected,
       detectedSkewDeg: res.detectedSkewDeg,
       gridDetected: res.gridDetected,
+      gridValid: res.gridValid,
+      gridReason: res.gridReason,
       gridBox: res.gridBox,
+      rectifiedGridUrl: res.rectifiedGridCanvas ? res.rectifiedGridCanvas.toDataURL('image/png') : '',
     });
     setQualityReport(assessImageQuality(res.canvas, res));
   }, [rawImageUrl, rotationDeg, contrastBoost, autoPerspective, autoDeskew, cropMargins]);
@@ -344,12 +350,24 @@ export default function ScanAnswerSheetsPage() {
         paperDetected: pre.paperDetected,
         detectedSkewDeg: pre.detectedSkewDeg,
         gridDetected: pre.gridDetected,
+        gridValid: pre.gridValid,
+        gridReason: pre.gridReason,
         gridBox: pre.gridBox,
+        rectifiedGridUrl: pre.rectifiedGridCanvas ? pre.rectifiedGridCanvas.toDataURL('image/png') : '',
       });
+
+      if (!pre.gridValid || !pre.rectifiedGridCanvas) {
+        toast.error(pre.gridReason || 'Grid alignment failed. Adjust rotation/crop or retake photo.');
+        return;
+      }
 
       const result = await analyzeAnswerSheet({
         processedCanvas: pre.canvas,
-        gridBox: pre.gridBox,
+        rectifiedGridCanvas: pre.rectifiedGridCanvas,
+        hLines: pre.hLines,
+        vLines: pre.vLines,
+        gridValid: pre.gridValid,
+        gridReason: pre.gridReason,
         givenPuzzle: selectedQuestion?.puzzle || null,
         onProgress: setOcrStatus,
       });
@@ -624,7 +642,10 @@ export default function ScanAnswerSheetsPage() {
                     paperDetected: res.paperDetected,
                     detectedSkewDeg: res.detectedSkewDeg,
                     gridDetected: res.gridDetected,
+                    gridValid: res.gridValid,
+                    gridReason: res.gridReason,
                     gridBox: res.gridBox,
+                    rectifiedGridUrl: res.rectifiedGridCanvas ? res.rectifiedGridCanvas.toDataURL('image/png') : '',
                   });
                   setQualityReport(assessImageQuality(res.canvas, res));
                 }
@@ -748,9 +769,33 @@ export default function ScanAnswerSheetsPage() {
                 )}
               </div>
 
+              {cvMeta.rectifiedGridUrl && (
+                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 flex items-center gap-3">
+                  <img
+                    src={cvMeta.rectifiedGridUrl}
+                    alt="Rectified 9x9 Grid"
+                    className="w-20 h-20 rounded-lg border border-slate-300 dark:border-slate-700 object-contain bg-white shrink-0"
+                  />
+                  <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                    <div className="font-semibold text-emerald-600 dark:text-emerald-400">
+                      10×10 Grid Rectified (720×720)
+                    </div>
+                    <p className="mt-0.5 text-slate-500 dark:text-slate-400">
+                      All 81 cells will be extracted individually from this straightened grid.
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {!cvMeta.gridValid && (
+                <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300">
+                  <strong>Grid Alignment Required:</strong> {cvMeta.gridReason || '10×10 Sudoku grid boundaries could not be locked. Adjust rotation/crop or retake.'}
+                </div>
+              )}
+
               <button
                 onClick={handleRunOCR}
-                disabled={ocrBusy}
+                disabled={ocrBusy || !cvMeta.gridValid}
                 className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 hover:from-violet-700 hover:to-blue-700 text-white text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-50"
               >
                 <ScanLine className="w-4 h-4" />
