@@ -70,26 +70,67 @@ export function adaptiveThreshold(gray, w, h, t = 0.15) {
 }
 
 /**
- * Detects bright paper quadrilateral against a darker background.
- * Returns { detected: boolean, corners: [{x,y}, {x,y}, {x,y}, {x,y}] } in normalized [0..1] coords.
+ * Computes Otsu's optimal luminance threshold separating paper from background.
+ */
+function computeOtsuThreshold(gray) {
+  const hist = new Int32Array(256);
+  for (let i = 0; i < gray.length; i += 2) {
+    const v = Math.max(0, Math.min(255, Math.round(gray[i])));
+    hist[v]++;
+  }
+  const total = Math.ceil(gray.length / 2);
+  let sum = 0;
+  for (let i = 0; i < 256; i++) sum += i * hist[i];
+
+  let sumB = 0;
+  let wB = 0;
+  let maxVar = -1;
+  let bestT = 140;
+
+  for (let t = 0; t < 256; t++) {
+    wB += hist[t];
+    if (wB === 0) continue;
+    const wF = total - wB;
+    if (wF === 0) break;
+    sumB += t * hist[t];
+    const mB = sumB / wB;
+    const mF = (sum - sumB) / wF;
+    const between = wB * wF * (mB - mF) * (mB - mF);
+    if (between > maxVar) {
+      maxVar = between;
+      bestT = t;
+    }
+  }
+  return Math.max(95, Math.min(220, bestT));
+}
+
+/**
+ * Dynamically detects the actual A4 paper quadrilateral anywhere in the camera frame
+ * regardless of position, size (8%..95%), rotation, or perspective.
+ * Ignores unrelated background objects by scoring rectangularity and internal ink/line structure.
  */
 export function detectPaperBoundary(gray, w, h) {
-  // Compute Otsu-like threshold between paper and desk
-  let sum = 0;
-  for (let i = 0; i < gray.length; i++) sum += gray[i];
-  const mean = sum / gray.length;
-  const thresh = Math.max(110, Math.min(200, mean * 0.95));
+  const thresh = computeOtsuThreshold(gray);
 
-  // Sample border vs interior to check if there is a dark desk border around bright paper
-  let borderDark = 0;
-  let borderTotal = 0;
-  for (let x = 0; x < w; x += 4) {
-    borderTotal += 2;
-    if (gray[x] < thresh) borderDark++;
-    if (gray[(h - 1) * w + x] < thresh) borderDark++;
+  // Sample on a fast coarse grid (~220px wide) for <5ms connected-component labeling
+  const step = Math.max(2, Math.floor(w / 220));
+  const sw = Math.floor(w / step);
+  const sh = Math.floor(h / step);
+  const mask = new Uint8Array(sw * sh);
+  const visited = new Uint8Array(sw * sh);
+
+  for (let sy = 0; sy < sh; sy++) {
+    for (let sx = 0; sx < sw; sx++) {
+      const gx = sx * step;
+      const gy = sy * step;
+      mask[sy * sw + sx] = gray[gy * w + gx] >= thresh ? 1 : 0;
+    }
   }
-  if (borderDark / borderTotal < 0.25) {
-    // Image is already tight-cropped to the paper
+
+  // Check if entire frame is already bright paper (>= 90% bright)
+  let brightCount = 0;
+  for (let i = 0; i < mask.length; i++) if (mask[i]) brightCount++;
+  if (brightCount / mask.length >= 0.90) {
     return {
       detected: false,
       corners: [
@@ -101,36 +142,94 @@ export function detectPaperBoundary(gray, w, h) {
     };
   }
 
-  // Find extreme corners of bright paper mask (x+y min -> TL, x-y max -> TR, x+y max -> BR, x-y min -> BL)
-  let tl = { val: Infinity, x: 0, y: 0 };
-  let tr = { val: -Infinity, x: w - 1, y: 0 };
-  let br = { val: -Infinity, x: w - 1, y: h - 1 };
-  let bl = { val: Infinity, x: 0, y: h - 1 };
+  const queue = new Int32Array(sw * sh);
+  let bestPaper = null;
+  let bestScore = -1;
 
-  for (let y = 4; y < h - 4; y += 2) {
-    for (let x = 4; x < w - 4; x += 2) {
-      if (gray[y * w + x] >= thresh) {
-        const s1 = x + y;
-        const s2 = x - y;
-        if (s1 < tl.val) tl = { val: s1, x, y };
-        if (s2 > tr.val) tr = { val: s2, x, y };
-        if (s1 > br.val) br = { val: s1, x, y };
-        if (s2 < bl.val) bl = { val: s2, x, y };
+  for (let sy = 0; sy < sh; sy++) {
+    for (let sx = 0; sx < sw; sx++) {
+      const start = sy * sw + sx;
+      if (!mask[start] || visited[start]) continue;
+
+      let head = 0;
+      let tail = 0;
+      queue[tail++] = start;
+      visited[start] = 1;
+
+      let count = 0;
+      let minX = sx, maxX = sx, minY = sy, maxY = sy;
+      let tl = { v: Infinity, x: sx, y: sy };
+      let tr = { v: -Infinity, x: sx, y: sy };
+      let br = { v: -Infinity, x: sx, y: sy };
+      let bl = { v: Infinity, x: sx, y: sy };
+
+      while (head < tail) {
+        const idx = queue[head++];
+        const py = Math.floor(idx / sw);
+        const px = idx - py * sw;
+        count++;
+
+        if (px < minX) minX = px;
+        if (px > maxX) maxX = px;
+        if (py < minY) minY = py;
+        if (py > maxY) maxY = py;
+
+        const s1 = px + py;
+        const s2 = px - py;
+        if (s1 < tl.v) tl = { v: s1, x: px, y: py };
+        if (s2 > tr.v) tr = { v: s2, x: px, y: py };
+        if (s1 > br.v) br = { v: s1, x: px, y: py };
+        if (s2 < bl.v) bl = { v: s2, x: px, y: py };
+
+        for (let dy = -1; dy <= 1; dy++) {
+          const ny = py + dy;
+          if (ny < 0 || ny >= sh) continue;
+          for (let dx = -1; dx <= 1; dx++) {
+            const nx = px + dx;
+            if (nx < 0 || nx >= sw) continue;
+            const nIdx = ny * sw + nx;
+            if (mask[nIdx] && !visited[nIdx]) {
+              visited[nIdx] = 1;
+              queue[tail++] = nIdx;
+            }
+          }
+        }
+      }
+
+      const areaRatio = count / (sw * sh);
+      if (areaRatio < 0.08 || areaRatio > 0.92) continue;
+
+      // Count dark ink pixels trapped inside this paper's bounding box (holes inside bright paper)
+      const bw = maxX - minX + 1;
+      const bh = maxY - minY + 1;
+      const bboxArea = bw * bh;
+      const fillRatio = count / Math.max(1, bboxArea);
+      if (fillRatio < 0.45) continue;
+
+      let internalInk = 0;
+      for (let py = minY + 2; py < maxY - 2; py++) {
+        for (let px = minX + 2; px < maxX - 2; px++) {
+          if (!mask[py * sw + px]) internalInk++;
+        }
+      }
+      const inkDensity = internalInk / Math.max(1, bboxArea);
+      // Printed Sudoku sheet has 3%..40% internal dark lines/text (unlike a blank wall/glare)
+      const structureBonus = inkDensity >= 0.02 && inkDensity <= 0.45 ? 1.5 : 0.6;
+      const score = areaRatio * fillRatio * structureBonus;
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestPaper = [
+          { x: (tl.x * step) / w, y: (tl.y * step) / h },
+          { x: (tr.x * step) / w, y: (tr.y * step) / h },
+          { x: (br.x * step) / w, y: (br.y * step) / h },
+          { x: (bl.x * step) / w, y: (bl.y * step) / h },
+        ];
       }
     }
   }
 
-  const area =
-    0.5 *
-    Math.abs(
-      tl.x * tr.y - tr.x * tl.y +
-      tr.x * br.y - br.x * tr.y +
-      br.x * bl.y - bl.x * br.y +
-      bl.x * tl.y - tl.x * bl.y
-    );
-
-  // Only accept if paper covers at least 25% of frame
-  if (area < w * h * 0.25) {
+  if (!bestPaper) {
     return {
       detected: false,
       corners: [
@@ -144,12 +243,7 @@ export function detectPaperBoundary(gray, w, h) {
 
   return {
     detected: true,
-    corners: [
-      { x: tl.x / w, y: tl.y / h },
-      { x: tr.x / w, y: tr.y / h },
-      { x: br.x / w, y: br.y / h },
-      { x: bl.x / w, y: bl.y / h },
-    ],
+    corners: bestPaper,
   };
 }
 
@@ -358,8 +452,8 @@ function match10GridLines(peaks, expectedSpanMin, expectedSpanMax) {
  * and returns its 4 corners [TL, TR, BR, BL] in pixel coordinates, or null.
  */
 function findSudokuMeshComponent(bin, w, h) {
-  const yMin = Math.floor(h * 0.22);
-  const yMax = Math.floor(h * 0.94);
+  const yMin = Math.floor(h * 0.02);
+  const yMax = Math.floor(h * 0.98);
   const xMin = Math.floor(w * 0.02);
   const xMax = Math.floor(w * 0.98);
 
@@ -863,7 +957,7 @@ export function detectSudokuGridBounds(bin, w, h) {
 
   return {
     detected: false,
-    gridBox: { x: 0.157, y: 0.299, w: 0.686, h: 0.485 },
+    gridBox: null,
   };
 }
 

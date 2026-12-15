@@ -56,7 +56,7 @@ export default function ScanAnswerSheetsPage() {
     gridValid: false,
     gridReason: '',
     gridCorners: null,
-    gridBox: { x: 0.157, y: 0.299, w: 0.686, h: 0.485 },
+    gridBox: null,
     rectifiedGridUrl: '',
   });
 
@@ -137,10 +137,10 @@ export default function ScanAnswerSheetsPage() {
     const ny = Math.min(0.98, Math.max(0.02, (e.clientY - rect.top) / rect.height));
     const base = manualCorners ||
       cvMeta.gridCorners || [
-        { x: 0.16, y: 0.30 },
-        { x: 0.84, y: 0.30 },
-        { x: 0.84, y: 0.78 },
-        { x: 0.16, y: 0.78 },
+        { x: 0.20, y: 0.20 },
+        { x: 0.80, y: 0.20 },
+        { x: 0.80, y: 0.80 },
+        { x: 0.20, y: 0.80 },
       ];
     const next = base.map((pt, idx) => (idx === draggingCornerIdx ? { x: nx, y: ny } : pt));
     setManualCorners(next);
@@ -566,10 +566,10 @@ export default function ScanAnswerSheetsPage() {
     const ny = Math.min(0.98, Math.max(0.02, (e.clientY - rect.top) / rect.height));
     const base = manualCorners ||
       cvMeta.gridCorners || [
-        { x: 0.16, y: 0.30 },
-        { x: 0.84, y: 0.30 },
-        { x: 0.84, y: 0.78 },
-        { x: 0.16, y: 0.78 },
+        { x: 0.20, y: 0.20 },
+        { x: 0.80, y: 0.20 },
+        { x: 0.80, y: 0.80 },
+        { x: 0.20, y: 0.80 },
       ];
     const next = base.map((pt, idx) => (idx === draggingCornerIdx ? { x: nx, y: ny } : pt));
     setManualCorners(next);
@@ -651,10 +651,9 @@ export default function ScanAnswerSheetsPage() {
                   muted
                   className="w-full h-full object-contain"
                 />
-                {/* A4 4-corner framing guide */}
-                <div className="pointer-events-none absolute inset-4 border-2 border-dashed border-cyan-400/75 rounded-lg flex items-end justify-center pb-2">
-                  <span className="px-2 py-0.5 rounded bg-black/60 text-[10px] font-medium text-cyan-200">
-                    Fit all 4 corners of the A4 sheet inside frame
+                <div className="pointer-events-none absolute bottom-2 inset-x-0 flex justify-center">
+                  <span className="px-2.5 py-1 rounded-full bg-black/65 text-[10px] font-medium text-cyan-200">
+                    Ensure all 4 corners of the sheet are visible anywhere in frame
                   </span>
                 </div>
               </div>
@@ -816,10 +815,10 @@ export default function ScanAnswerSheetsPage() {
                     onClick={() => {
                       if (!adjustCorners && !manualCorners && !cvMeta.gridCorners) {
                         setManualCorners([
-                          { x: 0.16, y: 0.30 },
-                          { x: 0.84, y: 0.30 },
-                          { x: 0.84, y: 0.78 },
-                          { x: 0.16, y: 0.78 },
+                          { x: 0.20, y: 0.20 },
+                          { x: 0.80, y: 0.20 },
+                          { x: 0.80, y: 0.80 },
+                          { x: 0.20, y: 0.80 },
                         ]);
                       }
                       setAdjustCorners((a) => !a);

@@ -4,6 +4,8 @@ import {
   gaussianBlur3x3,
   adaptiveThreshold,
   estimateSkewAngle,
+  detectPaperBoundary,
+  warpPerspective,
   detectAndRectifySudokuGrid,
 } from '../src/utils/cvProcessor.js';
 
@@ -342,4 +344,64 @@ function measureRectifiedCellInk(rectCanvas, x0, y0, x1, y1) {
   const res = detectAndRectifySudokuGrid(canvas, bin, W, H);
   assert.strictEqual(res.valid, true, `Low-contrast blurred sheet must lock via fallback pass: ${res.reason}`);
   console.log('✓ Low-contrast + mild-blur sheet locked via alternate threshold pass');
+}
+
+// 9. Test Dynamic Paper Detection: off-center paper on desk + blank white background distractor
+{
+  const W = 900;
+  const H = 700;
+  const canvas = createBufferCanvas(W, H, 45); // Dark desk background
+
+  // Distractor on left: blank bright rectangle (e.g. glare/wall) with no internal Sudoku lines
+  drawRect(canvas._data, W, H, 30, 80, 220, 340, 235);
+
+  // Off-center A4 paper on the right (x: 460..820, y: 120..620)
+  drawRect(canvas._data, W, H, 460, 120, 820, 620, 248);
+  // Draw Sudoku grid inside the off-center paper (gx: 505..775, gy: 240..510 -> 30px per cell)
+  const gx = 505;
+  const gy = 240;
+  const cell = 30;
+  const gSize = cell * 9;
+  for (let k = 0; k <= 9; k++) {
+    const thick = k % 3 === 0 ? 3 : 1;
+    drawRect(canvas._data, W, H, gx, gy + k * cell - Math.floor(thick / 2), gx + gSize, gy + k * cell + Math.floor(thick / 2), 15);
+    drawRect(canvas._data, W, H, gx + k * cell - Math.floor(thick / 2), gy, gx + k * cell + Math.floor(thick / 2), gy + gSize, 15);
+  }
+
+  const gray = gaussianBlur3x3(toGrayscale(canvas._data, W, H), W, H);
+  const paper = detectPaperBoundary(gray, W, H);
+  assert.strictEqual(paper.detected, true, 'Off-center paper must be detected');
+  assert.ok(paper.corners[0].x > 0.45 && paper.corners[0].x < 0.56, `Expected paper TL x ~0.51, got ${paper.corners[0].x.toFixed(3)}`);
+
+  const warpedPaper = warpPerspective(canvas, paper.corners, 700, 990);
+  const pBin = adaptiveThreshold(
+    gaussianBlur3x3(toGrayscale(warpedPaper._data, 700, 990), 700, 990),
+    700,
+    990,
+    0.10
+  );
+  const gridRes = detectAndRectifySudokuGrid(warpedPaper, pBin, 700, 990);
+  assert.strictEqual(gridRes.valid, true, `Grid inside off-center warped paper must lock: ${gridRes.reason}`);
+  console.log('✓ Dynamic off-center paper detected (ignored blank distractor) & inner grid locked');
+}
+
+// 10. Test off-center Sudoku grid in top-left corner (zero fixed-position assumptions)
+{
+  const W = 800;
+  const H = 800;
+  const canvas = createBufferCanvas(W, H, 248);
+  const gx = 40; // x = 5%
+  const gy = 60; // y = 7.5%
+  const cell = 36;
+  const gSize = cell * 9; // 324px (40.5% width)
+  for (let k = 0; k <= 9; k++) {
+    const thick = k % 3 === 0 ? 3 : 1;
+    drawRect(canvas._data, W, H, gx, gy + k * cell - Math.floor(thick / 2), gx + gSize, gy + k * cell + Math.floor(thick / 2), 15);
+    drawRect(canvas._data, W, H, gx + k * cell - Math.floor(thick / 2), gy, gx + k * cell + Math.floor(thick / 2), gy + gSize, 15);
+  }
+  const bin = adaptiveThreshold(gaussianBlur3x3(toGrayscale(canvas._data, W, H), W, H), W, H, 0.10);
+  const res = detectAndRectifySudokuGrid(canvas, bin, W, H);
+  assert.strictEqual(res.valid, true, `Top-left off-center grid must lock: ${res.reason}`);
+  assert.ok(res.gridBox.x < 0.08 && res.gridBox.y < 0.10, `Grid box must follow top-left position, got (${res.gridBox.x.toFixed(3)}, ${res.gridBox.y.toFixed(3)})`);
+  console.log('✓ Top-left off-center grid locked dynamically without fixed-coordinate assumptions');
 }
