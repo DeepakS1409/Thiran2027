@@ -10,17 +10,33 @@ import {
 /**
  * Minimal pure-JS Canvas mock supporting 2D pixel buffer operations needed by cvProcessor.
  */
-function createBufferCanvas(w, h, fill = 255) {
-  const data = new Uint8ClampedArray(w * h * 4);
-  for (let i = 0; i < w * h; i++) {
+function createBufferCanvas(w = 720, h = 720, fill = 255) {
+  let curW = w;
+  let curH = h;
+  let data = new Uint8ClampedArray(curW * curH * 4);
+  for (let i = 0; i < curW * curH; i++) {
     data[i * 4] = fill;
     data[i * 4 + 1] = fill;
     data[i * 4 + 2] = fill;
     data[i * 4 + 3] = 255;
   }
-  return {
-    width: w,
-    height: h,
+  const obj = {
+    get width() {
+      return curW;
+    },
+    set width(nw) {
+      curW = nw;
+      data = new Uint8ClampedArray(curW * curH * 4);
+      obj._data = data;
+    },
+    get height() {
+      return curH;
+    },
+    set height(nh) {
+      curH = nh;
+      data = new Uint8ClampedArray(curW * curH * 4);
+      obj._data = data;
+    },
     _data: data,
     getContext() {
       return {
@@ -31,8 +47,8 @@ function createBufferCanvas(w, h, fill = 255) {
               const rx = sx + x;
               const ry = sy + y;
               const di = (y * sw + x) * 4;
-              if (rx >= 0 && rx < w && ry >= 0 && ry < h) {
-                const si = (ry * w + rx) * 4;
+              if (rx >= 0 && rx < curW && ry >= 0 && ry < curH) {
+                const si = (ry * curW + rx) * 4;
                 out[di] = data[si];
                 out[di + 1] = data[si + 1];
                 out[di + 2] = data[si + 2];
@@ -45,8 +61,7 @@ function createBufferCanvas(w, h, fill = 255) {
           return { data: out };
         },
         createImageData: (sw, sh) => ({ data: new Uint8ClampedArray(sw * sh * 4) }),
-        putImageData: (img, dx, dy) => {
-          const sw = Math.round(img.data.length / 4 / h) || w;
+        putImageData: (img) => {
           for (let i = 0; i < img.data.length && i < data.length; i++) {
             data[i] = img.data[i];
           }
@@ -54,6 +69,7 @@ function createBufferCanvas(w, h, fill = 255) {
       };
     },
   };
+  return obj;
 }
 
 // Mock document.createElement('canvas') for warpPerspective in Node
@@ -279,4 +295,51 @@ function measureRectifiedCellInk(rectCanvas, x0, y0, x1, y1) {
     }
   }
   console.log('✓ Oversized outer page/UI frame ignored; locked exact 9×9 grid & 81/81 cells');
+}
+
+// 7. Test different camera distance & portrait phone resolution (1080x1920, small distant grid 28% width)
+{
+  const W = 540;
+  const H = 960;
+  const canvas = createBufferCanvas(W, H, 245);
+  const gx = 190;
+  const gy = 320;
+  const cell = 24;
+  const gSize = cell * 9; // 216px (~40% of W, 22.5% of H)
+  for (let k = 0; k <= 9; k++) {
+    const thick = k % 3 === 0 ? 3 : 1;
+    drawRect(canvas._data, W, H, gx, gy + k * cell - Math.floor(thick / 2), gx + gSize, gy + k * cell + Math.floor(thick / 2), 20);
+    drawRect(canvas._data, W, H, gx + k * cell - Math.floor(thick / 2), gy, gx + k * cell + Math.floor(thick / 2), gy + gSize, 20);
+  }
+  const bin = adaptiveThreshold(gaussianBlur3x3(toGrayscale(canvas._data, W, H), W, H), W, H, 0.10);
+  const res = detectAndRectifySudokuGrid(canvas, bin, W, H);
+  assert.strictEqual(res.valid, true, `Portrait distant grid must lock: ${res.reason}`);
+  assert.ok(res.gridBox.w >= 0.35 && res.gridBox.w <= 0.45, `Expected ~0.40 width, got ${res.gridBox.w}`);
+  console.log('✓ Portrait phone resolution & distant grid locked accurately');
+}
+
+// 8. Test low-contrast + mild-blur sheet (fallback preprocessing pass)
+{
+  const W = 700;
+  const H = 990;
+  const canvas = createBufferCanvas(W, H, 210);
+  const gx = 110;
+  const gy = 296;
+  const cell = 50;
+  const gSize = 450;
+  for (let k = 0; k <= 9; k++) {
+    const thick = k % 3 === 0 ? 3 : 1;
+    const col = k % 3 === 0 ? 130 : 165; // Low contrast lines on 210 background
+    drawRect(canvas._data, W, H, gx, gy + k * cell - Math.floor(thick / 2), gx + gSize, gy + k * cell + Math.floor(thick / 2), col);
+    drawRect(canvas._data, W, H, gx + k * cell - Math.floor(thick / 2), gy, gx + k * cell + Math.floor(thick / 2), gy + gSize, col);
+  }
+  // Apply mild blur
+  const blurred = gaussianBlur3x3(toGrayscale(canvas._data, W, H), W, H);
+  for (let i = 0; i < W * H; i++) {
+    canvas._data[i * 4] = canvas._data[i * 4 + 1] = canvas._data[i * 4 + 2] = blurred[i];
+  }
+  const bin = adaptiveThreshold(blurred, W, H, 0.10);
+  const res = detectAndRectifySudokuGrid(canvas, bin, W, H);
+  assert.strictEqual(res.valid, true, `Low-contrast blurred sheet must lock via fallback pass: ${res.reason}`);
+  console.log('✓ Low-contrast + mild-blur sheet locked via alternate threshold pass');
 }

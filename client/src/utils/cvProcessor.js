@@ -483,104 +483,206 @@ function match4BoxLines(peaks, expectedSpanMin, expectedSpanMax) {
 }
 
 /**
- * Detects the Sudoku grid corners (or uses manualCorners), rectifies into 720x720,
- * extracts 10x10 lines, and performs strict geometric validation.
+ * Scores a candidate 4-corner quadrilateral [TL, TR, BR, BL] by warping to 360x360
+ * and checking Sudoku-specific 10x10 line continuity, 3x3 thick-line symmetry, and aspect ratio.
+ */
+function scoreCandidateQuad(srcCanvas, normCorners, w, h, thresh = 0.06) {
+  if (!normCorners || normCorners.length !== 4) return null;
+
+  const topW = Math.hypot(normCorners[1].x - normCorners[0].x, normCorners[1].y - normCorners[0].y) * w;
+  const botW = Math.hypot(normCorners[2].x - normCorners[3].x, normCorners[2].y - normCorners[3].y) * w;
+  const leftH = Math.hypot(normCorners[3].x - normCorners[0].x, normCorners[3].y - normCorners[0].y) * h;
+  const rightH = Math.hypot(normCorners[2].x - normCorners[1].x, normCorners[2].y - normCorners[1].y) * h;
+  const avgW = (topW + botW) / 2;
+  const avgH = (leftH + rightH) / 2;
+  const aspect = avgW / Math.max(1, avgH);
+
+  if (avgW < w * 0.16 || avgH < h * 0.14 || aspect < 0.65 || aspect > 1.45) {
+    return null;
+  }
+
+  const S = 360;
+  const mini = warpPerspective(srcCanvas, normCorners, S, S);
+  const mData = mini.getContext('2d').getImageData(0, 0, S, S);
+  const mBin = adaptiveThreshold(
+    gaussianBlur3x3(toGrayscale(mData.data, S, S), S, S),
+    S,
+    S,
+    thresh
+  );
+
+  const rowC = new Int32Array(S);
+  const colC = new Int32Array(S);
+  for (let y = 0; y < S; y++) {
+    let rc = 0;
+    for (let x = 0; x < S; x++) {
+      if (mBin[y * S + x]) {
+        rc++;
+        colC[x]++;
+      }
+    }
+    rowC[y] = rc;
+  }
+
+  let hStrong = 0;
+  let vStrong = 0;
+  let boxStrong = 0;
+  let continuitySum = 0;
+
+  for (let k = 0; k < 10; k++) {
+    const exp = (k * (S - 1)) / 9;
+    let maxH = 0;
+    let maxV = 0;
+    for (let p = Math.max(0, Math.round(exp - 8)); p <= Math.min(S - 1, Math.round(exp + 8)); p++) {
+      if (rowC[p] > maxH) maxH = rowC[p];
+      if (colC[p] > maxV) maxV = colC[p];
+    }
+    const hs = maxH / S;
+    const vs = maxV / S;
+    continuitySum += hs + vs;
+    if (hs >= 0.24) hStrong++;
+    if (vs >= 0.24) vStrong++;
+    if (k % 3 === 0) {
+      if (hs >= 0.35) boxStrong++;
+      if (vs >= 0.35) boxStrong++;
+    }
+  }
+
+  const aspectScore = 1 - Math.min(1, Math.abs(1 - aspect));
+  const symmetryScore = (hStrong + vStrong) / 20;
+  const totalScore = continuitySum * 2 + boxStrong * 1.5 + aspectScore * 3 + symmetryScore * 5;
+
+  return {
+    corners: normCorners,
+    score: totalScore,
+    hStrong,
+    vStrong,
+    boxStrong,
+    avgW,
+    avgH,
+  };
+}
+
+/**
+ * Generates candidate quadrilaterals from a binary mask using full-frame
+ * 10-line projection, 4-box projection, and connected-component mesh.
+ */
+function generateCandidatesFromBinary(bin, w, h) {
+  const candidates = [];
+  const yStart = Math.floor(h * 0.02);
+  const yEnd = Math.floor(h * 0.98);
+  const xStart = Math.floor(w * 0.02);
+  const xEnd = Math.floor(w * 0.98);
+
+  const rowCounts = new Int32Array(h);
+  const colCounts = new Int32Array(w);
+  for (let y = yStart; y < yEnd; y++) {
+    let rc = 0;
+    for (let x = xStart; x < xEnd; x++) {
+      if (bin[y * w + x]) {
+        rc++;
+        colCounts[x]++;
+      }
+    }
+    rowCounts[y] = rc;
+  }
+
+  const smoothRow = new Float32Array(h);
+  const smoothCol = new Float32Array(w);
+  let maxRow = 1;
+  let maxCol = 1;
+  for (let y = yStart + 1; y < yEnd - 1; y++) {
+    const v = (rowCounts[y - 1] + rowCounts[y] + rowCounts[y + 1]) / 3;
+    smoothRow[y] = v;
+    if (v > maxRow) maxRow = v;
+  }
+  for (let x = xStart + 1; x < xEnd - 1; x++) {
+    const v = (colCounts[x - 1] + colCounts[x] + colCounts[x + 1]) / 3;
+    smoothCol[x] = v;
+    if (v > maxCol) maxCol = v;
+  }
+
+  const rowPeaks = findPeaks(
+    smoothRow,
+    yStart,
+    yEnd - 1,
+    Math.max((xEnd - xStart) * 0.12, maxRow * 0.28),
+    Math.max(5, Math.floor(h / 55))
+  );
+  const colPeaks = findPeaks(
+    smoothCol,
+    xStart,
+    xEnd - 1,
+    Math.max((yEnd - yStart) * 0.10, maxCol * 0.28),
+    Math.max(5, Math.floor(w / 55))
+  );
+
+  const minSpan = Math.min(w, h) * 0.16;
+  const h10 = match10GridLines(rowPeaks, minSpan, h * 0.94);
+  const v10 = match10GridLines(colPeaks, minSpan, w * 0.94);
+  const h4 = match4BoxLines(rowPeaks, minSpan, h * 0.94);
+  const v4 = match4BoxLines(colPeaks, minSpan, w * 0.94);
+
+  if (h10 && v10) {
+    candidates.push([
+      { x: v10[0] / w, y: h10[0] / h },
+      { x: v10[9] / w, y: h10[0] / h },
+      { x: v10[9] / w, y: h10[9] / h },
+      { x: v10[0] / w, y: h10[9] / h },
+    ]);
+  }
+  if (h4 && v4) {
+    candidates.push([
+      { x: v4[0] / w, y: h4[0] / h },
+      { x: v4[3] / w, y: h4[0] / h },
+      { x: v4[3] / w, y: h4[3] / h },
+      { x: v4[0] / w, y: h4[3] / h },
+    ]);
+  }
+
+  const mesh = findSudokuMeshComponent(bin, w, h);
+  if (mesh) candidates.push(mesh);
+
+  return candidates;
+}
+
+/**
+ * Detects the Sudoku grid corners automatically (or uses manualCorners),
+ * ranks candidate quadrilaterals by Sudoku geometry, rectifies into 720x720,
+ * and validates all 10x10 boundaries. Never falls back to template coordinates.
  */
 export function detectAndRectifySudokuGrid(srcCanvas, bin, w, h, manualCorners = null) {
   let normCorners = manualCorners;
   let usedMethod = manualCorners ? 'manual' : 'auto';
+  let usedLowContrast = false;
 
   if (!normCorners) {
-    // Method 1 (Primary): Periodic 10-line / 4-thick-3x3-line projection matching
-    // Uses relative peak thresholds so it locks onto the exact Sudoku grid regardless of page margins.
-    const yStart = Math.floor(h * 0.18);
-    const yEnd = Math.floor(h * 0.94);
-    const xStart = Math.floor(w * 0.03);
-    const xEnd = Math.floor(w * 0.97);
+    // Pass 1: Standard adaptive binary candidates
+    let rawCandidates = generateCandidatesFromBinary(bin, w, h);
+    let scored = rawCandidates
+      .map((c) => scoreCandidateQuad(srcCanvas, c, w, h))
+      .filter((s) => s && s.hStrong >= 6 && s.vStrong >= 6)
+      .sort((a, b) => b.score - a.score);
 
-    const rowCounts = new Int32Array(h);
-    const colCounts = new Int32Array(w);
-    for (let y = yStart; y < yEnd; y++) {
-      let rc = 0;
-      for (let x = xStart; x < xEnd; x++) {
-        if (bin[y * w + x]) {
-          rc++;
-          colCounts[x]++;
-        }
-      }
-      rowCounts[y] = rc;
+    // Pass 2 (Intelligent Fallback for low-contrast / mild-blur): gentler threshold t = 0.04
+    if (scored.length === 0) {
+      const srcData = srcCanvas.getContext('2d').getImageData(0, 0, w, h);
+      const altBin = adaptiveThreshold(
+        gaussianBlur3x3(toGrayscale(srcData.data, w, h), w, h),
+        w,
+        h,
+        0.04
+      );
+      rawCandidates = generateCandidatesFromBinary(altBin, w, h);
+      scored = rawCandidates
+        .map((c) => scoreCandidateQuad(srcCanvas, c, w, h, 0.04))
+        .filter((s) => s && s.hStrong >= 6 && s.vStrong >= 6)
+        .sort((a, b) => b.score - a.score);
+      if (scored.length > 0) usedLowContrast = true;
     }
 
-    const smoothRow = new Float32Array(h);
-    const smoothCol = new Float32Array(w);
-    let maxRow = 1;
-    let maxCol = 1;
-    for (let y = yStart + 1; y < yEnd - 1; y++) {
-      const v = (rowCounts[y - 1] + rowCounts[y] + rowCounts[y + 1]) / 3;
-      smoothRow[y] = v;
-      if (v > maxRow) maxRow = v;
-    }
-    for (let x = xStart + 1; x < xEnd - 1; x++) {
-      const v = (colCounts[x - 1] + colCounts[x] + colCounts[x + 1]) / 3;
-      smoothCol[x] = v;
-      if (v > maxCol) maxCol = v;
-    }
-
-    const rowPeaks = findPeaks(
-      smoothRow,
-      yStart,
-      yEnd - 1,
-      Math.max((xEnd - xStart) * 0.14, maxRow * 0.30),
-      Math.max(6, Math.floor(h / 45))
-    );
-    const colPeaks = findPeaks(
-      smoothCol,
-      xStart,
-      xEnd - 1,
-      Math.max((yEnd - yStart) * 0.12, maxCol * 0.30),
-      Math.max(6, Math.floor(w / 45))
-    );
-
-    const h10 = match10GridLines(rowPeaks, h * 0.20, h * 0.85);
-    const v10 = match10GridLines(colPeaks, w * 0.24, w * 0.90);
-    const h4 = h10 ? [h10[0], h10[3], h10[6], h10[9]] : match4BoxLines(rowPeaks, h * 0.20, h * 0.85);
-    const v4 = v10 ? [v10[0], v10[3], v10[6], v10[9]] : match4BoxLines(colPeaks, w * 0.24, w * 0.90);
-
-    if (h4 && v4) {
-      const candW = v4[3] - v4[0];
-      const candH = h4[3] - h4[0];
-      const candAspect = candW / Math.max(1, candH);
-      if (candAspect >= 0.72 && candAspect <= 1.38) {
-        // Refine 4 corners along the detected outer lines
-        const band = Math.max(5, Math.round(Math.min(candW, candH) * 0.03));
-        const refineX = (yRef, xApprox, down) => {
-          let bestX = xApprox;
-          let maxHits = -1;
-          for (let x = Math.max(0, xApprox - band); x <= Math.min(w - 1, xApprox + band); x++) {
-            let hits = 0;
-            for (let dy = 0; dy < Math.min(35, Math.round(candH * 0.14)); dy++) {
-              const y = down ? Math.min(h - 1, yRef + dy) : Math.max(0, yRef - dy);
-              if (bin[y * w + x]) hits++;
-            }
-            if (hits > maxHits) {
-              maxHits = hits;
-              bestX = x;
-            }
-          }
-          return bestX;
-        };
-        normCorners = [
-          { x: refineX(h4[0], v4[0], true) / w, y: h4[0] / h },
-          { x: refineX(h4[0], v4[3], true) / w, y: h4[0] / h },
-          { x: refineX(h4[3], v4[3], false) / w, y: h4[3] / h },
-          { x: refineX(h4[3], v4[0], false) / w, y: h4[3] / h },
-        ];
-      }
-    }
-
-    // Method 2 (Fallback for strongly tilted perspective): Connected-component mesh
-    if (!normCorners) {
-      normCorners = findSudokuMeshComponent(bin, w, h);
+    if (scored.length > 0) {
+      normCorners = scored[0].corners;
     }
   }
 
@@ -588,9 +690,9 @@ export function detectAndRectifySudokuGrid(srcCanvas, bin, w, h, manualCorners =
     return {
       detected: false,
       valid: false,
-      reason: 'Could not locate all 4 corners of the Sudoku grid. Use "Adjust Corners" or align the sheet.',
+      reason: 'Could not automatically locate all 4 Sudoku grid corners. Adjust rotation or use "Adjust Corners".',
       corners: null,
-      gridBox: { x: 0.157, y: 0.299, w: 0.686, h: 0.485 },
+      gridBox: null,
       hLines: null,
       vLines: null,
       rectifiedGridCanvas: null,
@@ -606,18 +708,13 @@ export function detectAndRectifySudokuGrid(srcCanvas, bin, w, h, manualCorners =
   const avgH = (leftH + rightH) / 2;
   const aspect = avgW / Math.max(1, avgH);
 
-  if (avgW < w * 0.20 || avgH < h * 0.16 || aspect < 0.65 || aspect > 1.45) {
+  if (avgW < w * 0.16 || avgH < h * 0.14 || aspect < 0.65 || aspect > 1.45) {
     return {
       detected: false,
       valid: false,
       reason: `Detected grid geometry invalid (aspect ${aspect.toFixed(2)}). Adjust corners manually.`,
       corners: normCorners,
-      gridBox: {
-        x: Math.min(normCorners[0].x, normCorners[3].x),
-        y: Math.min(normCorners[0].y, normCorners[1].y),
-        w: avgW / w,
-        h: avgH / h,
-      },
+      gridBox: null,
       hLines: null,
       vLines: null,
       rectifiedGridCanvas: null,
@@ -631,54 +728,63 @@ export function detectAndRectifySudokuGrid(srcCanvas, bin, w, h, manualCorners =
   // Re-detect & geometrically validate 10x10 grid lines inside rectified 720x720 square
   const rCtx = rectifiedGridCanvas.getContext('2d');
   const rData = rCtx.getImageData(0, 0, RECT_SIZE, RECT_SIZE);
-  const rBin = adaptiveThreshold(
-    gaussianBlur3x3(toGrayscale(rData.data, RECT_SIZE, RECT_SIZE), RECT_SIZE, RECT_SIZE),
-    RECT_SIZE,
-    RECT_SIZE,
-    0.09
-  );
+  const rGray = gaussianBlur3x3(toGrayscale(rData.data, RECT_SIZE, RECT_SIZE), RECT_SIZE, RECT_SIZE);
 
-  const rRowCounts = new Int32Array(RECT_SIZE);
-  const rColCounts = new Int32Array(RECT_SIZE);
-  for (let y = 0; y < RECT_SIZE; y++) {
-    let rc = 0;
-    for (let x = 0; x < RECT_SIZE; x++) {
-      if (rBin[y * RECT_SIZE + x]) {
-        rc++;
-        rColCounts[x]++;
+  const measureRectifiedLines = (thresh) => {
+    const rBin = adaptiveThreshold(rGray, RECT_SIZE, RECT_SIZE, thresh);
+    const rRowCounts = new Int32Array(RECT_SIZE);
+    const rColCounts = new Int32Array(RECT_SIZE);
+    for (let y = 0; y < RECT_SIZE; y++) {
+      let rc = 0;
+      for (let x = 0; x < RECT_SIZE; x++) {
+        if (rBin[y * RECT_SIZE + x]) {
+          rc++;
+          rColCounts[x]++;
+        }
+      }
+      rRowCounts[y] = rc;
+    }
+
+    const snapLine = (counts, expected) => {
+      let bestPos = Math.min(RECT_SIZE - 1, Math.max(0, Math.round(expected)));
+      let maxVal = -1;
+      for (let p = Math.max(0, Math.round(expected - 14)); p <= Math.min(RECT_SIZE - 1, Math.round(expected + 14)); p++) {
+        if (counts[p] > maxVal) {
+          maxVal = counts[p];
+          bestPos = p;
+        }
+      }
+      return { pos: bestPos, strength: maxVal / RECT_SIZE };
+    };
+
+    const hL = [];
+    const vL = [];
+    let hS = 0;
+    let vS = 0;
+    let bS = 0;
+    for (let k = 0; k < 10; k++) {
+      const expected = (k * (RECT_SIZE - 1)) / 9;
+      const hRes = snapLine(rRowCounts, expected);
+      const vRes = snapLine(rColCounts, expected);
+      hL.push(hRes.pos);
+      vL.push(vRes.pos);
+      if (hRes.strength >= 0.24) hS++;
+      if (vRes.strength >= 0.24) vS++;
+      if (k % 3 === 0) {
+        if (hRes.strength >= 0.30) bS++;
+        if (vRes.strength >= 0.30) bS++;
       }
     }
-    rRowCounts[y] = rc;
-  }
-
-  // Snap each of the 10 expected lines (k * 80) to strongest local peak within ±14px
-  const snapLine = (counts, expected) => {
-    let bestPos = Math.min(RECT_SIZE - 1, Math.max(0, Math.round(expected)));
-    let maxVal = -1;
-    for (let p = Math.max(0, Math.round(expected - 14)); p <= Math.min(RECT_SIZE - 1, Math.round(expected + 14)); p++) {
-      if (counts[p] > maxVal) {
-        maxVal = counts[p];
-        bestPos = p;
-      }
-    }
-    return { pos: bestPos, strength: maxVal / RECT_SIZE };
+    return { rectHLines: hL, rectVLines: vL, hStrong: hS, vStrong: vS, boxStrong: bS };
   };
 
-  const rectHLines = [];
-  const rectVLines = [];
-  let hStrong = 0;
-  let vStrong = 0;
-
-  for (let k = 0; k < 10; k++) {
-    const expected = (k * (RECT_SIZE - 1)) / 9;
-    const hRes = snapLine(rRowCounts, expected);
-    const vRes = snapLine(rColCounts, expected);
-    rectHLines.push(hRes.pos);
-    rectVLines.push(vRes.pos);
-    if (hRes.strength >= 0.25) hStrong++;
-    if (vRes.strength >= 0.25) vStrong++;
+  let lineStats = measureRectifiedLines(usedLowContrast ? 0.04 : 0.07);
+  // If all 3x3 box lines are strong (boxStrong >= 6) but thin inner lines are faint, retry with t=0.035
+  if ((lineStats.hStrong < 7 || lineStats.vStrong < 7) && lineStats.boxStrong >= 6) {
+    lineStats = measureRectifiedLines(0.035);
   }
 
+  const { rectHLines, rectVLines, hStrong, vStrong } = lineStats;
   const geometricallyValid = usedMethod === 'manual' ? hStrong >= 4 && vStrong >= 4 : hStrong >= 7 && vStrong >= 7;
 
   if (!geometricallyValid) {
