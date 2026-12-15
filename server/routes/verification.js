@@ -2,7 +2,10 @@ const express = require('express');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const mongoose = require('mongoose');
 const dal = require('../services/dal');
+const models = require('../models');
+const db = require('../config/db');
 const { requireAuth, requireRole } = require('../middleware/auth');
 
 const router = express.Router();
@@ -212,6 +215,120 @@ router.get('/checks', requireAuth, requireRole('SUPER_ADMIN', 'STAFF'), async (_
           incompleteParticipants.length,
         manualCorrectionsCount: manuallyCorrected.length,
       },
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+const UPLOADS_DIR = path.resolve(__dirname, '..', 'uploads');
+
+function resolveSafeUploadPath(scanImageUrl) {
+  if (!scanImageUrl || typeof scanImageUrl !== 'string') return null;
+  const normalized = scanImageUrl.trim();
+  if (!normalized.startsWith('/uploads/')) return null;
+  const fileName = path.basename(normalized);
+  if (!fileName || fileName === '.' || fileName === '..') return null;
+  const fullPath = path.resolve(UPLOADS_DIR, fileName);
+  if (!fullPath.startsWith(UPLOADS_DIR + path.sep)) return null;
+  return fullPath;
+}
+
+function isTransactionUnsupportedError(err) {
+  const msg = String(err?.message || '');
+  return (
+    err?.code === 20 ||
+    err?.codeName === 'IllegalOperation' ||
+    msg.includes('Transaction numbers are only allowed on a replica set member or mongos')
+  );
+}
+
+// SUPER_ADMIN-only permanent deletion of a verification/submission record and linked evaluation/leaderboard data
+router.delete('/submissions/:id', requireAuth, requireRole('SUPER_ADMIN'), async (req, res) => {
+  try {
+    const id = String(req.params.id || '').trim();
+    if (!id) {
+      return res.status(400).json({ error: 'Submission ID is required.' });
+    }
+
+    const isAtlas = db.getDbMode() === 'mongodb-atlas';
+    if (isAtlas && !mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ error: 'Invalid submission ID format.' });
+    }
+
+    const submission = await dal.submissions.findOne({ _id: id });
+    if (!submission) {
+      return res.status(404).json({ error: 'Submission not found.' });
+    }
+
+    const submissionIdStr = String(submission._id);
+    const linkedEvaluations = await dal.evaluations.find({ submissionId: submissionIdStr });
+    const deletedEvaluationIds = linkedEvaluations.map((e) => String(e._id));
+
+    const auditPayload = {
+      action: 'DELETE_VERIFICATION_RECORD',
+      entityType: 'submission',
+      entityId: submissionIdStr,
+      adminEmail: req.admin.email,
+      details: {
+        registerNumber: submission.registerNumber,
+        participantName: submission.participantName,
+        round: submission.round,
+        questionId: submission.questionId,
+        deletedEvaluationIds,
+        deletedEvaluationCount: deletedEvaluationIds.length,
+        scanImageUrl: submission.scanImageUrl || '',
+      },
+    };
+
+    if (isAtlas) {
+      const session = await mongoose.startSession();
+      try {
+        session.startTransaction();
+        await models.Evaluation.deleteMany({ submissionId: submissionIdStr }, { session });
+        const subDel = await models.Submission.deleteOne({ _id: submission._id }, { session });
+        if (!subDel || subDel.deletedCount !== 1) {
+          throw new Error('Failed to delete submission record.');
+        }
+        await models.AuditLog.create([auditPayload], { session });
+        await session.commitTransaction();
+      } catch (txErr) {
+        if (session.inTransaction()) {
+          await session.abortTransaction().catch(() => {});
+        }
+        if (!isTransactionUnsupportedError(txErr)) {
+          throw txErr;
+        }
+        // Fallback only when MongoDB topology does not support transactions (e.g. standalone mongod)
+        await models.Evaluation.deleteMany({ submissionId: submissionIdStr });
+        await models.Submission.deleteOne({ _id: submission._id });
+        await models.AuditLog.create(auditPayload);
+      } finally {
+        await session.endSession();
+      }
+    } else {
+      await dal.evaluations.deleteMany({ submissionId: submissionIdStr });
+      await dal.submissions.deleteOne({ _id: submissionIdStr });
+      await dal.auditLogs.create(auditPayload);
+    }
+
+    // Safely remove uploaded scan file only after DB deletion succeeds and only if no other submission references it
+    let scanImageDeleted = false;
+    const safeUploadPath = resolveSafeUploadPath(submission.scanImageUrl);
+    if (safeUploadPath && fs.existsSync(safeUploadPath)) {
+      const remainingRefs = await dal.submissions.countDocuments({ scanImageUrl: submission.scanImageUrl });
+      if (remainingRefs === 0) {
+        fs.unlinkSync(safeUploadPath);
+        scanImageDeleted = true;
+      }
+    }
+
+    return res.json({
+      message: `Deleted submission for ${submission.participantName} (${submission.registerNumber}, Round ${submission.round}) and ${deletedEvaluationIds.length} linked result record(s).`,
+      deletedSubmissionId: submissionIdStr,
+      deletedEvaluationIds,
+      deletedEvaluationCount: deletedEvaluationIds.length,
+      scanImageDeleted,
     });
   } catch (err) {
     return res.status(500).json({ error: err.message });

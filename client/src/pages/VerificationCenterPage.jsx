@@ -9,12 +9,17 @@ import {
   Save,
   History,
   FileWarning,
+  Trash2,
 } from 'lucide-react';
 import { api, fetchProtectedImageUrl } from '../utils/api';
+import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import SudokuGrid from '../components/SudokuGrid';
+import ConfirmDialog from '../components/ConfirmDialog';
 
 export default function VerificationCenterPage() {
+  const { admin } = useAuth();
+  const isSuperAdmin = admin?.role === 'SUPER_ADMIN';
   const toast = useToast();
   const [tab, setTab] = useState('workspace'); // 'workspace' | 'checks' | 'approval'
   const [submissions, setSubmissions] = useState([]);
@@ -24,6 +29,8 @@ export default function VerificationCenterPage() {
   const [scanPreviewUrl, setScanPreviewUrl] = useState('');
   const [showKey, setShowKey] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleting, setDeleting] = useState(false);
 
   const [checks, setChecks] = useState(null);
   const [leaderboard, setLeaderboard] = useState([]);
@@ -124,6 +131,29 @@ export default function VerificationCenterPage() {
     }
   };
 
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget || deleting) return;
+    setDeleting(true);
+    try {
+      const res = await api.delete(`/verification/submissions/${deleteTarget._id}`);
+      toast.success(res.message || 'Verification record deleted.');
+      const deletedId = deleteTarget._id;
+      setDeleteTarget(null);
+      if (selectedId === deletedId) {
+        setDetail(null);
+        setEditedGrid(null);
+        setScanPreviewUrl('');
+        const remaining = submissions.filter((s) => s._id !== deletedId);
+        setSelectedId(remaining.length > 0 ? remaining[0]._id : '');
+      }
+      await loadAll();
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   const avgConfidence = detail?.submission?.confidenceGrid
     ? Math.round(
         detail.submission.confidenceGrid.flat().reduce((a, b) => a + b, 0) / 81
@@ -192,24 +222,48 @@ export default function VerificationCenterPage() {
               <p className="text-xs text-slate-500 py-6 text-center">No submissions yet.</p>
             ) : (
               submissions.map((s) => (
-                <button
+                <div
                   key={s._id}
-                  onClick={() => setSelectedId(s._id)}
-                  className={`w-full text-left p-3 rounded-xl border text-xs transition-all ${
+                  className={`flex items-start gap-2 p-3 rounded-xl border text-xs transition-all ${
                     selectedId === s._id
                       ? 'bg-blue-600/10 border-blue-500/40 text-blue-700 dark:text-cyan-300'
                       : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/40'
                   }`}
                 >
-                  <div className="font-mono-code font-bold">{s.registerNumber}</div>
-                  <div className="truncate font-medium text-slate-800 dark:text-slate-200">
-                    {s.participantName}
-                  </div>
-                  <div className="flex items-center justify-between mt-1 text-[11px] text-slate-500">
-                    <span>{s.questionId}</span>
-                    <span>{s.evaluation ? `${s.evaluation.score}/81` : s.status}</span>
-                  </div>
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedId(s._id)}
+                    className="flex-1 min-w-0 text-left"
+                  >
+                    <div className="font-mono-code font-bold">{s.registerNumber}</div>
+                    <div className="truncate font-medium text-slate-800 dark:text-slate-200">
+                      {s.participantName}
+                    </div>
+                    <div className="flex items-center justify-between mt-1 text-[11px] text-slate-500">
+                      <span>{s.questionId}</span>
+                      <span>{s.evaluation ? `${s.evaluation.score}/81` : s.status}</span>
+                    </div>
+                  </button>
+                  {isSuperAdmin && (
+                    <button
+                      type="button"
+                      title="Delete verification record"
+                      aria-label={`Delete ${s.participantName} (${s.registerNumber})`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setDeleteTarget({
+                          _id: s._id,
+                          participantName: s.participantName,
+                          registerNumber: s.registerNumber,
+                          round: s.round,
+                        });
+                      }}
+                      className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/10 hover:text-rose-600 transition-colors shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
               ))
             )}
           </div>
@@ -259,6 +313,22 @@ export default function VerificationCenterPage() {
                     >
                       <Save className="w-3.5 h-3.5" /> {saving ? 'Saving...' : 'Save Correction & Re-Evaluate'}
                     </button>
+                    {isSuperAdmin && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDeleteTarget({
+                            _id: detail.submission._id,
+                            participantName: detail.submission.participantName,
+                            registerNumber: detail.submission.registerNumber,
+                            round: detail.submission.round,
+                          })
+                        }
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-rose-500/40 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 text-xs font-semibold"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" /> Delete
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -445,16 +515,36 @@ export default function VerificationCenterPage() {
                     <td className="py-2.5 text-xs">Round {r.round}</td>
                     <td className="py-2.5 font-bold">{r.score}/{r.maxScore}</td>
                     <td className="py-2.5 text-right">
-                      <button
-                        onClick={() => handleApprove(r._id, r.approvedForPublish)}
-                        className={`px-3 py-1 rounded-full text-xs font-semibold ${
-                          r.approvedForPublish
-                            ? 'bg-emerald-100 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
-                            : 'bg-amber-100 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300'
-                        }`}
-                      >
-                        {r.approvedForPublish ? 'Approved' : 'Approve'}
-                      </button>
+                      <div className="inline-flex items-center justify-end gap-2">
+                        <button
+                          onClick={() => handleApprove(r._id, r.approvedForPublish)}
+                          className={`px-3 py-1 rounded-full text-xs font-semibold ${
+                            r.approvedForPublish
+                              ? 'bg-emerald-100 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                              : 'bg-amber-100 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300'
+                          }`}
+                        >
+                          {r.approvedForPublish ? 'Approved' : 'Approve'}
+                        </button>
+                        {isSuperAdmin && r.submissionId && (
+                          <button
+                            type="button"
+                            title="Delete verification record"
+                            aria-label={`Delete ${r.participantName} (${r.registerNumber})`}
+                            onClick={() =>
+                              setDeleteTarget({
+                                _id: r.submissionId,
+                                participantName: r.participantName,
+                                registerNumber: r.registerNumber,
+                                round: r.round,
+                              })
+                            }
+                            className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/10 hover:text-rose-600 transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -463,6 +553,22 @@ export default function VerificationCenterPage() {
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Delete Verification Record"
+        message={
+          deleteTarget
+            ? `Permanently delete the submission for ${deleteTarget.participantName} (Register No: ${deleteTarget.registerNumber}, Round ${deleteTarget.round})? Associated result and leaderboard data will also be permanently deleted. This action cannot be undone.`
+            : ''
+        }
+        confirmLabel={deleting ? 'Deleting...' : 'Delete Permanently'}
+        variant="danger"
+        onConfirm={handleConfirmDelete}
+        onCancel={() => {
+          if (!deleting) setDeleteTarget(null);
+        }}
+      />
     </div>
   );
 }
