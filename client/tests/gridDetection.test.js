@@ -252,3 +252,31 @@ function measureRectifiedCellInk(rectCanvas, x0, y0, x1, y1) {
   }
   console.log('✓ Faint grey 1px inner-line A4 sheet locked & mapped 81/81 cells accurately');
 }
+
+// 6. Test A4 sheet inside an oversized outer page/UI frame (reproduces screenshot bug)
+{
+  const { canvas, W, H, marked } = buildSyntheticA4Sheet({ faintInnerLines: true });
+  // Draw an oversized outer page/UI rectangle around the entire sheet
+  drawRect(canvas._data, W, H, 15, 20, W - 15, 23, 15);
+  drawRect(canvas._data, W, H, 15, H - 23, W - 15, H - 20, 15);
+  drawRect(canvas._data, W, H, 15, 20, 18, H - 20, 15);
+  drawRect(canvas._data, W, H, W - 18, 20, W - 15, H - 20, 15);
+
+  const bin = adaptiveThreshold(gaussianBlur3x3(toGrayscale(canvas._data, W, H), W, H), W, H, 0.10);
+  const res = detectAndRectifySudokuGrid(canvas, bin, W, H);
+  assert.strictEqual(res.valid, true, `Must lock onto Sudoku grid inside outer page frame: ${res.reason}`);
+  assert.ok(res.gridBox.w < 0.72, `Must NOT select oversized outer page frame (w=${res.gridBox.w.toFixed(3)})`);
+  for (let r = 0; r < 9; r++) {
+    for (let c = 0; c < 9; c++) {
+      const ink = measureRectifiedCellInk(
+        res.rectifiedGridCanvas,
+        res.vLines[c],
+        res.hLines[r],
+        res.vLines[c + 1],
+        res.hLines[r + 1]
+      );
+      assert.strictEqual(ink > 0.03, marked[r][c], `Framed sheet cell (${r},${c}) mismatch`);
+    }
+  }
+  console.log('✓ Oversized outer page/UI frame ignored; locked exact 9×9 grid & 81/81 cells');
+}

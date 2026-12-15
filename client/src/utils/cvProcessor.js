@@ -423,15 +423,19 @@ function findSudokuMeshComponent(bin, w, h) {
       const bh = maxY - minY + 1;
       const aspect = bw / Math.max(1, bh);
       const bboxArea = bw * bh;
+      const touchesImageEdge = minX <= xMin + 2 || maxX >= xMax - 2 || minY <= yMin + 2 || maxY >= yMax - 2;
 
-      // Must be large, roughly square, and sparse (grid lines, not a solid dark blob)
+      // Reject oversized page/UI frames and edge-touching borders
       if (
-        bw >= w * 0.28 &&
+        !touchesImageEdge &&
+        bw >= w * 0.25 &&
+        bw <= w * 0.88 &&
         bh >= h * 0.20 &&
-        aspect >= 0.65 &&
-        aspect <= 1.45 &&
+        bh <= h * 0.82 &&
+        aspect >= 0.72 &&
+        aspect <= 1.38 &&
         count >= bw * 3 &&
-        count <= bboxArea * 0.45
+        count <= bboxArea * 0.40
       ) {
         const score = bboxArea;
         if (score > bestScore) {
@@ -487,45 +491,96 @@ export function detectAndRectifySudokuGrid(srcCanvas, bin, w, h, manualCorners =
   let usedMethod = manualCorners ? 'manual' : 'auto';
 
   if (!normCorners) {
-    // Method 1: Connected-component Sudoku mesh detection
-    normCorners = findSudokuMeshComponent(bin, w, h);
+    // Method 1 (Primary): Periodic 10-line / 4-thick-3x3-line projection matching
+    // Uses relative peak thresholds so it locks onto the exact Sudoku grid regardless of page margins.
+    const yStart = Math.floor(h * 0.18);
+    const yEnd = Math.floor(h * 0.94);
+    const xStart = Math.floor(w * 0.03);
+    const xEnd = Math.floor(w * 0.97);
 
-    // Method 2: Projection peak matching (10 lines or 4 thick 3x3 box lines)
-    if (!normCorners) {
-      const yStart = Math.floor(h * 0.22);
-      const yEnd = Math.floor(h * 0.92);
-      const xStart = Math.floor(w * 0.03);
-      const xEnd = Math.floor(w * 0.97);
-
-      const rowCounts = new Int32Array(h);
-      const colCounts = new Int32Array(w);
-      for (let y = yStart; y < yEnd; y++) {
-        let rc = 0;
-        for (let x = xStart; x < xEnd; x++) {
-          if (bin[y * w + x]) {
-            rc++;
-            colCounts[x]++;
-          }
+    const rowCounts = new Int32Array(h);
+    const colCounts = new Int32Array(w);
+    for (let y = yStart; y < yEnd; y++) {
+      let rc = 0;
+      for (let x = xStart; x < xEnd; x++) {
+        if (bin[y * w + x]) {
+          rc++;
+          colCounts[x]++;
         }
-        rowCounts[y] = rc;
       }
+      rowCounts[y] = rc;
+    }
 
-      const rowPeaks = findPeaks(rowCounts, yStart, yEnd - 1, (xEnd - xStart) * 0.18, Math.max(6, Math.floor(h / 45)));
-      const colPeaks = findPeaks(colCounts, xStart, xEnd - 1, (yEnd - yStart) * 0.15, Math.max(6, Math.floor(w / 45)));
+    const smoothRow = new Float32Array(h);
+    const smoothCol = new Float32Array(w);
+    let maxRow = 1;
+    let maxCol = 1;
+    for (let y = yStart + 1; y < yEnd - 1; y++) {
+      const v = (rowCounts[y - 1] + rowCounts[y] + rowCounts[y + 1]) / 3;
+      smoothRow[y] = v;
+      if (v > maxRow) maxRow = v;
+    }
+    for (let x = xStart + 1; x < xEnd - 1; x++) {
+      const v = (colCounts[x - 1] + colCounts[x] + colCounts[x + 1]) / 3;
+      smoothCol[x] = v;
+      if (v > maxCol) maxCol = v;
+    }
 
-      const h10 = match10GridLines(rowPeaks, h * 0.22, h * 0.85);
-      const v10 = match10GridLines(colPeaks, w * 0.28, w * 0.92);
-      const h4 = h10 ? [h10[0], h10[3], h10[6], h10[9]] : match4BoxLines(rowPeaks, h * 0.22, h * 0.85);
-      const v4 = v10 ? [v10[0], v10[3], v10[6], v10[9]] : match4BoxLines(colPeaks, w * 0.28, w * 0.92);
+    const rowPeaks = findPeaks(
+      smoothRow,
+      yStart,
+      yEnd - 1,
+      Math.max((xEnd - xStart) * 0.14, maxRow * 0.30),
+      Math.max(6, Math.floor(h / 45))
+    );
+    const colPeaks = findPeaks(
+      smoothCol,
+      xStart,
+      xEnd - 1,
+      Math.max((yEnd - yStart) * 0.12, maxCol * 0.30),
+      Math.max(6, Math.floor(w / 45))
+    );
 
-      if (h4 && v4) {
+    const h10 = match10GridLines(rowPeaks, h * 0.20, h * 0.85);
+    const v10 = match10GridLines(colPeaks, w * 0.24, w * 0.90);
+    const h4 = h10 ? [h10[0], h10[3], h10[6], h10[9]] : match4BoxLines(rowPeaks, h * 0.20, h * 0.85);
+    const v4 = v10 ? [v10[0], v10[3], v10[6], v10[9]] : match4BoxLines(colPeaks, w * 0.24, w * 0.90);
+
+    if (h4 && v4) {
+      const candW = v4[3] - v4[0];
+      const candH = h4[3] - h4[0];
+      const candAspect = candW / Math.max(1, candH);
+      if (candAspect >= 0.72 && candAspect <= 1.38) {
+        // Refine 4 corners along the detected outer lines
+        const band = Math.max(5, Math.round(Math.min(candW, candH) * 0.03));
+        const refineX = (yRef, xApprox, down) => {
+          let bestX = xApprox;
+          let maxHits = -1;
+          for (let x = Math.max(0, xApprox - band); x <= Math.min(w - 1, xApprox + band); x++) {
+            let hits = 0;
+            for (let dy = 0; dy < Math.min(35, Math.round(candH * 0.14)); dy++) {
+              const y = down ? Math.min(h - 1, yRef + dy) : Math.max(0, yRef - dy);
+              if (bin[y * w + x]) hits++;
+            }
+            if (hits > maxHits) {
+              maxHits = hits;
+              bestX = x;
+            }
+          }
+          return bestX;
+        };
         normCorners = [
-          { x: v4[0] / w, y: h4[0] / h },
-          { x: v4[3] / w, y: h4[0] / h },
-          { x: v4[3] / w, y: h4[3] / h },
-          { x: v4[0] / w, y: h4[3] / h },
+          { x: refineX(h4[0], v4[0], true) / w, y: h4[0] / h },
+          { x: refineX(h4[0], v4[3], true) / w, y: h4[0] / h },
+          { x: refineX(h4[3], v4[3], false) / w, y: h4[3] / h },
+          { x: refineX(h4[3], v4[0], false) / w, y: h4[3] / h },
         ];
       }
+    }
+
+    // Method 2 (Fallback for strongly tilted perspective): Connected-component mesh
+    if (!normCorners) {
+      normCorners = findSudokuMeshComponent(bin, w, h);
     }
   }
 
