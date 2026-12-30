@@ -94,7 +94,7 @@ export default function QuestionBankPage({ fixedRound = null, onNavigate }) {
     <div className="space-y-5">
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 p-4">
-        <div className="flex flex-wrap items-center gap-3 flex-1 min-w-[240px]">
+        <div className="flex flex-wrap items-center gap-3 flex-1 min-w-0 w-full sm:w-auto">
           <div className="relative flex-1 max-w-xs">
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input
@@ -240,7 +240,7 @@ export default function QuestionBankPage({ fixedRound = null, onNavigate }) {
       {/* Preview Modal (participant-facing puzzle only, never exposes answer key) */}
       {previewQuestion && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
-          <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-6">
+          <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-5 sm:p-6">
             <div className="flex items-center justify-between mb-4">
               <div>
                 <h3 className="text-base font-bold text-slate-900 dark:text-white font-mono-code">

@@ -76,8 +76,8 @@ export default function Layout({ activePage, onNavigate, health, children }) {
 
       {/* Sidebar */}
       <aside
-        className={`fixed lg:sticky top-0 left-0 z-50 h-screen flex flex-col bg-white dark:bg-[#0F172A] border-r border-slate-200 dark:border-slate-800/80 transition-all duration-200 ${
-          collapsed ? 'w-20' : 'w-68'
+        className={`fixed lg:sticky top-0 left-0 z-50 h-screen flex flex-col bg-white dark:bg-[#0F172A] border-r border-slate-200 dark:border-slate-800/80 transition-all duration-200 w-[82vw] max-w-[17rem] ${
+          collapsed ? 'lg:w-20' : 'lg:w-68'
         } ${mobileOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'}`}
       >
         {/* Brand */}
@@ -226,6 +226,15 @@ export default function Layout({ activePage, onNavigate, health, children }) {
             </span>
 
             <button
+              onClick={() => handleNav('qr-scanner')}
+              className="lg:hidden inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shrink-0"
+              title="Open QR Scanner"
+            >
+              <QrCode className="w-4 h-4" />
+              <span className="hidden min-[375px]:inline">QR</span>
+            </button>
+
+            <button
               onClick={toggleTheme}
               className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
               title={`Switch to ${theme === 'dark' ? 'Light' : 'Dark'} Mode`}
@@ -235,8 +244,37 @@ export default function Layout({ activePage, onNavigate, health, children }) {
           </div>
         </header>
 
+        {/* Mobile Quick Nav Strip for QR Scanner & Rounds */}
+        <div className="lg:hidden flex items-center gap-1.5 px-3 py-2 bg-white/90 dark:bg-[#0F172A]/90 border-b border-slate-200 dark:border-slate-800/80 overflow-x-auto">
+          {[
+            { id: 'dashboard', label: 'Home' },
+            { id: 'qr-scanner', label: 'QR Scan' },
+            { id: 'round1', label: 'Round 1' },
+            { id: 'round2', label: 'Round 2' },
+            { id: 'round3', label: 'Round 3' },
+            { id: 'scan', label: 'Scan Sheet' },
+            { id: 'results', label: 'Results' },
+          ].map((quick) => {
+            const isAct = activePage === quick.id;
+            return (
+              <button
+                key={quick.id}
+                type="button"
+                onClick={() => handleNav(quick.id)}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                  isAct
+                    ? 'bg-blue-600 text-white'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                }`}
+              >
+                {quick.label}
+              </button>
+            );
+          })}
+        </div>
+
         {/* Page Body */}
-        <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto">{children}</main>
+        <main className="flex-1 p-3 sm:p-6 max-w-7xl w-full mx-auto min-w-0">{children}</main>
       </div>
     </div>
   );

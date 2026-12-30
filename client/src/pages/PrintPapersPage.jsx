@@ -427,8 +427,8 @@ export default function PrintPapersPage() {
         )}
 
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <form onSubmit={handleAssignedLookupSubmit} className="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
-            <div className="relative flex-1 min-w-[220px]">
+          <form onSubmit={handleAssignedLookupSubmit} className="flex flex-wrap items-center gap-2 w-full sm:w-auto sm:flex-1 min-w-0">
+            <div className="relative flex-1 min-w-0 w-full sm:min-w-[220px]">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
@@ -632,7 +632,7 @@ export default function PrintPapersPage() {
             value={singleId}
             onChange={(e) => setSingleId(e.target.value)}
             placeholder="Enter Question ID (e.g. THIRAN-R1-001)"
-            className="flex-1 min-w-[220px] px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm font-mono-code"
+            className="flex-1 min-w-0 w-full sm:w-auto sm:min-w-[220px] px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm font-mono-code"
           />
           <button
             type="submit"

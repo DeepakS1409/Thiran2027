@@ -25,10 +25,12 @@ export default function SudokuGrid({
   const grid = values || puzzle;
   if (!grid || grid.length !== 9) return null;
 
-  const sizeClass = compact ? 'w-7 h-7 text-xs' : 'w-9 h-9 sm:w-10 sm:h-10 text-sm sm:text-base';
+  const sizeClass = compact
+    ? 'w-6 h-6 min-[375px]:w-7 min-[375px]:h-7 text-[11px] sm:text-xs'
+    : 'w-[27px] h-[27px] min-[360px]:w-8 min-[360px]:h-8 min-[412px]:w-9 min-[412px]:h-9 sm:w-10 sm:h-10 text-xs min-[360px]:text-sm sm:text-base';
 
   return (
-    <div className="inline-block border-2 border-slate-800 dark:border-slate-300 rounded-lg overflow-hidden bg-white dark:bg-slate-900 select-none shadow-sm">
+    <div className="inline-block max-w-full border-2 border-slate-800 dark:border-slate-300 rounded-lg overflow-hidden bg-white dark:bg-slate-900 select-none shadow-sm">
       {grid.map((row, r) => (
         <div key={r} className="flex">
           {row.map((val, c) => {

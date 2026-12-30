@@ -287,6 +287,7 @@ async function run() {
       console.log(`✓ Generated 100 Round 2 Medium puzzles in ${metrics.timings.gen100R2Ms}ms`);
     });
 
+    let qualifiedR2Count = 10;
     await record('Qualify Top 10 from Round 1 & block unqualified Round 2 entry', async () => {
       const qualRes = await fetch(`${BASE}/api/participants/bulk-qualify-top`, {
         method: 'POST',
@@ -294,7 +295,9 @@ async function run() {
         body: JSON.stringify({ topN: 10 }),
       });
       assert.strictEqual(qualRes.status, 200);
-      assert.strictEqual((await qualRes.json()).qualifiedCount, 10);
+      const qualBody = await qualRes.json();
+      qualifiedR2Count = qualBody.qualifiedCount;
+      assert.ok(qualifiedR2Count >= 10, `Expected at least 10 qualified (cutoff ties allowed), got ${qualifiedR2Count}`);
 
       // Find an unqualified participant
       const allParts = (await (await fetch(`${BASE}/api/participants`, { headers })).json()).participants;
@@ -314,8 +317,8 @@ async function run() {
         headers,
         body: JSON.stringify({ round: 2 }),
       });
-      assert.strictEqual((await assign2.json()).assignedCount, 10);
-      console.log('✓ Qualified Top 10, blocked unqualified Round 2 access (403), assigned 10 Round 2 papers');
+      assert.strictEqual((await assign2.json()).assignedCount, qualifiedR2Count);
+      console.log(`✓ Qualified ${qualifiedR2Count} (top 10 + cutoff ties), blocked unqualified Round 2 access (403), assigned ${qualifiedR2Count} Round 2 papers`);
     });
 
     const assignmentsR2 = (await (await fetch(`${BASE}/api/distributions?round=2`, { headers })).json()).assignments;
@@ -329,7 +332,7 @@ async function run() {
         const grid = sol.map((r) => [...r]);
         if (i > 0) {
           // Give distinct scores so Top 3 are unambiguous
-          for (let k = 0; k < i; k++) grid[0][k] = 0;
+          for (let k = 0; k < i; k++) grid[Math.floor(k / 9)][k % 9] = 0;
         }
         const sub = await (
           await fetch(`${BASE}/api/submissions`, {
@@ -357,7 +360,7 @@ async function run() {
       const t0 = performance.now();
       const lb2 = (await (await fetch(`${BASE}/api/evaluations/leaderboard?round=2`, { headers })).json()).leaderboard;
       metrics.timings.leaderboardQueryMs = Math.round(performance.now() - t0);
-      assert.strictEqual(lb2.length, 10);
+      assert.strictEqual(lb2.length, qualifiedR2Count);
       assert.strictEqual(lb2[0].score, 81);
       assert.ok(lb2[0].score >= lb2[1].score && lb2[1].score >= lb2[2].score);
       console.log(
@@ -418,8 +421,8 @@ async function run() {
       const stats = await (await fetch(`${BASE}/api/questions/stats`, { headers })).json();
       assert.strictEqual(stats.total, 250);
       const lbAll = (await (await fetch(`${BASE}/api/evaluations/leaderboard`, { headers })).json()).leaderboard;
-      assert.strictEqual(lbAll.length, 30); // 20 R1 + 10 R2
-      console.log('✓ Recovered 250 questions and 30 evaluations intact after backend restart');
+      assert.strictEqual(lbAll.length, 20 + qualifiedR2Count); // 20 R1 + qualified R2
+      console.log(`✓ Recovered 250 questions and ${20 + qualifiedR2Count} evaluations intact after backend restart`);
     });
 
     console.log('\nSIMULATION_SUMMARY:', JSON.stringify(metrics));

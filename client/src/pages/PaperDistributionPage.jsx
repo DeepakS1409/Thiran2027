@@ -151,7 +151,7 @@ export default function PaperDistributionPage() {
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 p-4">
-        <div className="flex flex-wrap items-center gap-3 flex-1 min-w-[240px]">
+        <div className="flex flex-wrap items-center gap-3 flex-1 min-w-0 w-full sm:w-auto">
           <select
             value={roundFilter}
             onChange={(e) => setRoundFilter(e.target.value)}
@@ -256,7 +256,7 @@ export default function PaperDistributionPage() {
                   value={r2PaperInput}
                   onChange={(e) => setR2PaperInput(e.target.value.toUpperCase())}
                   placeholder="Round 2 Question ID (e.g. THIRAN-R2-001) or Paper #"
-                  className="flex-1 min-w-[220px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono-code"
+                  className="flex-1 min-w-0 w-full sm:w-auto sm:min-w-[220px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono-code"
                 />
                 <button
                   type="button"
