@@ -318,13 +318,307 @@ export function prepareCellForOCR(rectifiedGridCanvas, x0, y0, x1, y1) {
   return { status: 'digit', inkRatio, cellCanvas: outCanvas };
 }
 
-function extractField(text, regex) {
-  const m = text.match(regex);
-  return m ? m[1].trim() : '';
+export const PARTICIPANT_FIELD_SCHEMAS = [
+  {
+    key: 'participantName',
+    resultKey: 'detectedName',
+    type: 'name',
+    // A4 template: label "Participant Name:" at x=19..51mm, write-in line x=52..118mm, y=50..59.5mm
+    valueBoxMm: { x0: 52.5, y0: 50.8, x1: 117.5, y1: 59.0 },
+    labelAliases: ['participant name', 'name'],
+  },
+  {
+    key: 'registerNumber',
+    resultKey: 'detectedRegNo',
+    type: 'registerNumber',
+    // A4 template: label "Register No.:" at x=122..145mm, write-in line x=146..191mm, y=50..59.5mm
+    valueBoxMm: { x0: 146.5, y0: 50.8, x1: 190.5, y1: 59.0 },
+    labelAliases: ['register no', 'register number', 'reg no', 'reg number'],
+  },
+  {
+    key: 'college',
+    resultKey: 'detectedCollege',
+    type: 'text',
+    // A4 template: label "College Name:" at x=19..45mm, write-in line x=46..191mm, y=59.5..68.5mm
+    valueBoxMm: { x0: 46.5, y0: 59.8, x1: 190.5, y1: 68.0 },
+    labelAliases: ['college name', 'college'],
+  },
+  {
+    key: 'department',
+    resultKey: 'detectedDepartment',
+    type: 'text',
+    // A4 template: label "Department:" at x=19..42mm, write-in line x=43..118mm, y=68.5..78.5mm
+    valueBoxMm: { x0: 43.5, y0: 68.8, x1: 117.5, y1: 77.5 },
+    labelAliases: ['department', 'dept'],
+  },
+];
+
+const STATIC_TEMPLATE_PHRASES = [
+  'participant name',
+  'register no',
+  'register number',
+  'reg no',
+  'reg number',
+  'college name',
+  'college',
+  'department',
+  'dept',
+  'question id',
+  'year',
+  'class',
+  'thiran',
+  'thiran 2027',
+  'thiran 2026',
+  'sudoku challenge',
+  'round 1',
+  'round 2',
+  'easy',
+  'medium',
+  'instructions',
+  'fill every row',
+  'write digits',
+  'do not overwrite',
+  'scoring',
+  'sece',
+];
+
+function normalizeForLabelCheck(str) {
+  return String(str || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9 ]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function isPrintedLabelOrTemplateText(value, fieldSchemas = PARTICIPANT_FIELD_SCHEMAS) {
+  const norm = normalizeForLabelCheck(value);
+  if (!norm) return true;
+
+  const allLabels = new Set(STATIC_TEMPLATE_PHRASES);
+  for (const f of fieldSchemas) {
+    for (const alias of f.labelAliases || []) {
+      allLabels.add(normalizeForLabelCheck(alias));
+    }
+  }
+
+  if (allLabels.has(norm)) return true;
+
+  // Reject if the extracted text is composed solely of known label words
+  const tokens = norm.split(' ').filter(Boolean);
+  const labelWords = new Set(
+    Array.from(allLabels)
+      .flatMap((p) => p.split(' '))
+      .filter((w) => w.length >= 2)
+  );
+  if (tokens.length > 0 && tokens.every((t) => labelWords.has(t))) {
+    return true;
+  }
+  return false;
+}
+
+export function sanitizeAndValidateFieldValue(
+  rawText,
+  fieldSchema,
+  confidence = 100,
+  minConfidence = 55,
+  fieldSchemas = PARTICIPANT_FIELD_SCHEMAS
+) {
+  let cleaned = String(rawText || '')
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Strip accidental leading label if handwriting started very close to the printed label
+  for (const alias of fieldSchema.labelAliases || []) {
+    const escaped = alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s*');
+    cleaned = cleaned.replace(new RegExp(`^${escaped}\\.?\\s*[:\\-]?\\s*`, 'i'), '').trim();
+  }
+
+  // Trim leading/trailing punctuation and underline artifacts
+  cleaned = cleaned.replace(/^[:\-_.\s]+|[:\-_.\s]+$/g, '').trim();
+
+  if (!cleaned || isPrintedLabelOrTemplateText(cleaned, fieldSchemas)) {
+    return { value: '', confidence: 0, empty: !cleaned, needsReview: false };
+  }
+
+  if (/question\s*id|thiran[-_\s]?r[12]/i.test(cleaned)) {
+    return { value: '', confidence: 0, empty: false, needsReview: false };
+  }
+
+  if (confidence < minConfidence) {
+    return { value: '', confidence, empty: false, needsReview: true, reason: 'low_confidence' };
+  }
+
+  if (fieldSchema.type === 'registerNumber') {
+    const reg = cleaned.replace(/\s+/g, '').toUpperCase();
+    if (!/^[A-Z0-9][A-Z0-9\-/]{0,17}$/.test(reg) || isPrintedLabelOrTemplateText(reg, fieldSchemas)) {
+      return { value: '', confidence, empty: false, needsReview: true, reason: 'invalid_format' };
+    }
+    return { value: reg, confidence, empty: false, needsReview: false };
+  }
+
+  if (fieldSchema.type === 'name') {
+    if (!/[A-Za-z].*[A-Za-z]/.test(cleaned) || cleaned.length < 2 || cleaned.length > 55) {
+      return { value: '', confidence, empty: false, needsReview: true, reason: 'invalid_format' };
+    }
+    return { value: cleaned, confidence, empty: false, needsReview: false };
+  }
+
+  // Generic text field (college, department, year, class, etc.)
+  if (!/[A-Za-z0-9]/.test(cleaned) || cleaned.length > 75) {
+    return { value: '', confidence, empty: false, needsReview: true, reason: 'invalid_format' };
+  }
+  return { value: cleaned, confidence, empty: false, needsReview: false };
+}
+
+export function computeA4Transform({ width, height, paperDetected, gridBox }) {
+  if (paperDetected) {
+    return {
+      mmToX: (mm) => (mm / 210) * width,
+      mmToY: (mm) => (mm / 297) * height,
+    };
+  }
+  if (gridBox && gridBox.w > 0.05 && gridBox.h > 0.05) {
+    // Sudoku grid on A4 template: x=33..177mm (144mm), y=89..233mm (144mm)
+    const scaleX = (gridBox.w * width) / 144;
+    const scaleY = (gridBox.h * height) / 144;
+    const originX = gridBox.x * width - 33 * scaleX;
+    const originY = gridBox.y * height - 89 * scaleY;
+    return {
+      mmToX: (mm) => originX + mm * scaleX,
+      mmToY: (mm) => originY + mm * scaleY,
+    };
+  }
+  return null;
+}
+
+export function prepareFieldBoxForOCR(processedCanvas, boxMm, transform) {
+  if (!transform || !boxMm) return { empty: true, canvas: null };
+
+  const x0 = Math.max(0, Math.round(transform.mmToX(boxMm.x0)));
+  const y0 = Math.max(0, Math.round(transform.mmToY(boxMm.y0)));
+  const x1 = Math.min(processedCanvas.width, Math.round(transform.mmToX(boxMm.x1)));
+  const y1 = Math.min(processedCanvas.height, Math.round(transform.mmToY(boxMm.y1)));
+
+  const sw = x1 - x0;
+  const sh = y1 - y0;
+  if (sw < 16 || sh < 10) return { empty: true, canvas: null };
+
+  const rawCanvas = document.createElement('canvas');
+  rawCanvas.width = sw;
+  rawCanvas.height = sh;
+  const rctx = rawCanvas.getContext('2d');
+  rctx.drawImage(processedCanvas, x0, y0, sw, sh, 0, 0, sw, sh);
+
+  const imgData = rctx.getImageData(0, 0, sw, sh);
+  const gray = gaussianBlur3x3(toGrayscale(imgData.data, sw, sh), sw, sh);
+  const { thresh: otsuT, minVal, maxVal } = computeCellOtsu(gray);
+  if (maxVal - minVal < 18 && maxVal >= 140) {
+    return { empty: true, canvas: null };
+  }
+
+  const adap = adaptiveThreshold(gray, sw, sh, 0.10);
+  const bin = new Uint8Array(sw * sh);
+  for (let i = 0; i < gray.length; i++) {
+    bin[i] = gray[i] <= otsuT || adap[i] ? 1 : 0;
+  }
+
+  // Suppress horizontal underline rules in the bottom 35% of the write-in box
+  const underlineStart = Math.floor(sh * 0.65);
+  for (let y = underlineStart; y < sh; y++) {
+    let rowDark = 0;
+    for (let x = 0; x < sw; x++) {
+      if (bin[y * sw + x]) rowDark++;
+    }
+    if (rowDark >= sw * 0.50) {
+      for (let x = 0; x < sw; x++) bin[y * sw + x] = 0;
+    }
+  }
+
+  let darkCount = 0;
+  for (let i = 0; i < bin.length; i++) {
+    if (bin[i]) darkCount++;
+  }
+  const inkRatio = darkCount / (sw * sh);
+  if (darkCount < 18 || inkRatio < 0.004) {
+    return { empty: true, canvas: null };
+  }
+
+  const scale = 2;
+  const pad = 12;
+  const outCanvas = document.createElement('canvas');
+  outCanvas.width = sw * scale + pad * 2;
+  outCanvas.height = sh * scale + pad * 2;
+  const octx = outCanvas.getContext('2d');
+  octx.fillStyle = '#ffffff';
+  octx.fillRect(0, 0, outCanvas.width, outCanvas.height);
+
+  const binCanvas = document.createElement('canvas');
+  binCanvas.width = sw;
+  binCanvas.height = sh;
+  const bctx = binCanvas.getContext('2d');
+  const outImg = bctx.createImageData(sw, sh);
+  for (let i = 0; i < bin.length; i++) {
+    const v = bin[i] ? 0 : 255;
+    outImg.data[i * 4] = v;
+    outImg.data[i * 4 + 1] = v;
+    outImg.data[i * 4 + 2] = v;
+    outImg.data[i * 4 + 3] = 255;
+  }
+  bctx.putImageData(outImg, 0, 0);
+  octx.imageSmoothingEnabled = true;
+  octx.imageSmoothingQuality = 'high';
+  octx.drawImage(binCanvas, 0, 0, sw, sh, pad, pad, sw * scale, sh * scale);
+
+  return { empty: false, canvas: outCanvas };
+}
+
+export function parseHeaderFieldsFallback(headerText, fieldSchemas = PARTICIPANT_FIELD_SCHEMAS) {
+  const results = {};
+  const lines = String(headerText || '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(
+      (l) =>
+        l &&
+        !/^(?:thiran\s*20\d\d|sri\s+eshwar\s+college\s+of\s+engineering|sudoku\s+challenge|instructions\s*:)/i.test(
+          l
+        )
+    );
+
+  const allLabelBoundary = fieldSchemas
+    .flatMap((f) => f.labelAliases || [])
+    .concat(['question id'])
+    .map((a) => a.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s*'))
+    .join('|');
+
+  for (const field of fieldSchemas) {
+    let extracted = '';
+    for (const alias of field.labelAliases || []) {
+      const aliasRe = alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s*');
+      const lineRe = new RegExp(
+        `(?:^|\\s)${aliasRe}\\.?\\s*[:\\-]\\s*(.*?)(?=(?:${allLabelBoundary})\\.?\\s*[:\\-]|$)`,
+        'i'
+      );
+      for (const line of lines) {
+        const m = line.match(lineRe);
+        if (m && m[1]) {
+          const candidate = sanitizeAndValidateFieldValue(m[1], field, 100, 55, fieldSchemas);
+          if (candidate.value) {
+            extracted = candidate.value;
+            break;
+          }
+        }
+      }
+      if (extracted) break;
+    }
+    results[field.key] = extracted;
+  }
+  return results;
 }
 
 /**
- * Runs QR decoding, header OCR (participant details), and exact 81-cell digit OCR
+ * Runs QR decoding, template-guided participant field OCR, and exact 81-cell digit OCR
  * using the rectified 720x720 grid and detected 10x10 boundaries.
  */
 export async function analyzeAnswerSheet({
@@ -332,9 +626,12 @@ export async function analyzeAnswerSheet({
   rectifiedGridCanvas,
   hLines,
   vLines,
+  paperDetected = false,
+  gridBox = null,
   gridValid = false,
   gridReason = '',
   givenPuzzle = null,
+  fieldSchemas = PARTICIPANT_FIELD_SCHEMAS,
   onProgress = () => {},
 }) {
   if (!gridValid || !rectifiedGridCanvas || !hLines || !vLines) {
@@ -350,8 +647,8 @@ export async function analyzeAnswerSheet({
   const worker = await createWorker('eng');
 
   try {
-    // 1. Scan top header for Question ID & Participant Details
-    onProgress('Extracting participant details & Question ID...');
+    // 1. Scan top header ONLY for Question ID & Round fallback (and layout fallback if no A4 transform)
+    onProgress('Extracting Question ID & participant detail regions...');
     const headerCanvas = document.createElement('canvas');
     headerCanvas.width = processedCanvas.width;
     headerCanvas.height = Math.round(processedCanvas.height * 0.30);
@@ -380,22 +677,69 @@ export async function analyzeAnswerSheet({
     const roundMatch = headerText.match(/ROUND\s*([12])/i);
     const detectedRound = qrResult?.round || (roundMatch ? Number(roundMatch[1]) : null);
 
-    const detectedRegNo = extractField(
-      headerText,
-      /Register\s*No\.?\s*[:\-]?\s*([A-Z0-9]{4,18})/i
-    ).toUpperCase();
-    const detectedName = extractField(
-      headerText,
-      /Participant\s*Name\s*[:\-]?\s*([A-Za-z .]{2,45})/i
-    );
-    const detectedCollege = extractField(
-      headerText,
-      /College\s*Name\s*[:\-]?\s*([A-Za-z0-9 &.,()-]{3,60})/i
-    );
-    const detectedDepartment = extractField(
-      headerText,
-      /Department\s*[:\-]?\s*([A-Za-z &.-]{2,30})/i
-    );
+    // 1b. Template-guided value-region cropping for all configured participant fields
+    const transform = computeA4Transform({
+      width: processedCanvas.width,
+      height: processedCanvas.height,
+      paperDetected,
+      gridBox,
+    });
+
+    const fieldValues = {};
+    const fieldStatus = {};
+    const uncertainFields = [];
+
+    if (transform) {
+      await worker.setParameters({
+        tessedit_char_whitelist: '',
+        tessedit_pageseg_mode: PSM.SINGLE_LINE,
+      });
+
+      for (const field of fieldSchemas) {
+        const preparedBox = prepareFieldBoxForOCR(processedCanvas, field.valueBoxMm, transform);
+        if (preparedBox.empty || !preparedBox.canvas) {
+          fieldValues[field.key] = '';
+          fieldStatus[field.key] = { value: '', confidence: 0, empty: true, needsReview: false };
+          continue;
+        }
+
+        const fieldRes = await worker.recognize(preparedBox.canvas);
+        const conf = Math.round(fieldRes.data.confidence || 0);
+        const validated = sanitizeAndValidateFieldValue(
+          fieldRes.data.text || '',
+          field,
+          conf,
+          55,
+          fieldSchemas
+        );
+
+        fieldValues[field.key] = validated.value;
+        fieldStatus[field.key] = validated;
+        if (validated.needsReview) {
+          uncertainFields.push(field.key);
+        }
+      }
+    } else {
+      const fallback = parseHeaderFieldsFallback(headerText, fieldSchemas);
+      for (const field of fieldSchemas) {
+        const val = fallback[field.key] || '';
+        fieldValues[field.key] = val;
+        fieldStatus[field.key] = {
+          value: val,
+          confidence: val ? headerConfidence : 0,
+          empty: !val,
+          needsReview: !val && headerConfidence < 65,
+        };
+        if (fieldStatus[field.key].needsReview) {
+          uncertainFields.push(field.key);
+        }
+      }
+    }
+
+    const detectedName = fieldValues.participantName || '';
+    const detectedRegNo = fieldValues.registerNumber || '';
+    const detectedCollege = fieldValues.college || '';
+    const detectedDepartment = fieldValues.department || '';
 
     // 2. Recognize all 81 cells individually from rectifiedGridCanvas using hLines[0..9] and vLines[0..9]
     await worker.setParameters({
@@ -483,6 +827,9 @@ export async function analyzeAnswerSheet({
       detectedName,
       detectedCollege,
       detectedDepartment,
+      fieldValues,
+      fieldStatus,
+      uncertainFields,
       headerConfidence,
       headerText,
       recognizedGrid,

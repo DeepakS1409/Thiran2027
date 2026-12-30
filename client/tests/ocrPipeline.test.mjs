@@ -73,7 +73,15 @@ globalThis.document = {
   },
 };
 
-const { prepareCellForOCR } = await import('../src/utils/ocrProcessor.js');
+const {
+  prepareCellForOCR,
+  PARTICIPANT_FIELD_SCHEMAS,
+  isPrintedLabelOrTemplateText,
+  sanitizeAndValidateFieldValue,
+  computeA4Transform,
+  prepareFieldBoxForOCR,
+  parseHeaderFieldsFallback,
+} = await import('../src/utils/ocrProcessor.js');
 
 // 1. Test 81 cells: thin '1'-like vertical stroke in (r=0,c=0), thick block in (r=4,c=5), smudge in (r=8,c=8), empty elsewhere
 const rectCanvas = makeMockCanvas(720, 720, (x, y) => {
@@ -118,3 +126,101 @@ assert.equal(uncertainCount, 1);
 assert.equal(emptyCount, 78);
 
 console.log('✓ 81-cell extraction, thin stroke preservation, smudge detection, and empty-cell filtering verified');
+
+// 2. Test printed-label rejection & dynamic field validation
+const extendedSchemas = [
+  ...PARTICIPANT_FIELD_SCHEMAS,
+  { key: 'year', type: 'text', labelAliases: ['year'] },
+  { key: 'className', type: 'text', labelAliases: ['class'] },
+];
+
+for (const label of [
+  'Participant Name:',
+  'Register No.:',
+  'College Name:',
+  'Department:',
+  'Question ID:',
+  'Year:',
+  'Class:',
+  'THIRAN 2027',
+  'SUDOKU CHALLENGE',
+  'INSTRUCTIONS',
+]) {
+  assert.equal(
+    isPrintedLabelOrTemplateText(label, extendedSchemas),
+    true,
+    `Static label/heading "${label}" must be rejected`
+  );
+}
+
+assert.equal(
+  sanitizeAndValidateFieldValue('Name: Deepak S', extendedSchemas[0], 90, 55, extendedSchemas).value,
+  'Deepak S'
+);
+assert.equal(
+  sanitizeAndValidateFieldValue('Register No: 01', extendedSchemas[1], 88, 55, extendedSchemas).value,
+  '01'
+);
+assert.equal(
+  sanitizeAndValidateFieldValue('College Name: Sri Eshwar College of Engineering', extendedSchemas[2], 92, 55, extendedSchemas).value,
+  'Sri Eshwar College of Engineering'
+);
+assert.equal(
+  sanitizeAndValidateFieldValue('Department: Information Technology', extendedSchemas[3], 91, 55, extendedSchemas).value,
+  'Information Technology'
+);
+assert.equal(
+  sanitizeAndValidateFieldValue('Year: II', extendedSchemas[4], 90, 55, extendedSchemas).value,
+  'II'
+);
+assert.equal(
+  sanitizeAndValidateFieldValue('Class: IT-A', extendedSchemas[5], 90, 55, extendedSchemas).value,
+  'IT-A'
+);
+
+// Low confidence leaves value empty and flags needsReview
+const lowConf = sanitizeAndValidateFieldValue('Deepak S', extendedSchemas[0], 40, 55, extendedSchemas);
+assert.equal(lowConf.value, '');
+assert.equal(lowConf.needsReview, true);
+
+// 3. Test fallback parser when fields on the A4 sheet are completely blank
+const blankHeader = [
+  'THIRAN 2027',
+  'Sri Eshwar College of Engineering (SECE)',
+  'Participant Name:          Register No.:',
+  'College Name:',
+  'Department:                Question ID: THIRAN-R1-001',
+].join('\n');
+const parsedBlank = parseHeaderFieldsFallback(blankHeader, extendedSchemas);
+assert.equal(parsedBlank.participantName, '');
+assert.equal(parsedBlank.registerNumber, '');
+assert.equal(parsedBlank.college, '');
+assert.equal(parsedBlank.department, '');
+
+// 4. Test template-guided value-box cropping & underline suppression (1050x1485 A4 at 5px/mm)
+const a4Canvas = makeMockCanvas(1050, 1485, (x, y) => {
+  // Draw horizontal underline in Participant Name box (x=52.5..117.5mm -> 262..587px, y=58.5mm -> 292px)
+  if (x >= 262 && x <= 587 && y >= 291 && y <= 292) return 20;
+  // Draw handwritten ink inside Register No box (x=146.5..190.5mm -> 732..952px, y=52..57mm -> 260..285px)
+  if (x >= 760 && x <= 820 && y >= 262 && y <= 282) return 25;
+  return 250;
+});
+const tf = computeA4Transform({ width: 1050, height: 1485, paperDetected: true, gridBox: null });
+const nameBox = prepareFieldBoxForOCR(a4Canvas, PARTICIPANT_FIELD_SCHEMAS[0].valueBoxMm, tf);
+assert.equal(nameBox.empty, true, 'Empty write-in box with only underline rule must be treated as empty');
+
+const regBox = prepareFieldBoxForOCR(a4Canvas, PARTICIPANT_FIELD_SCHEMAS[1].valueBoxMm, tf);
+assert.equal(regBox.empty, false, 'Write-in box with handwritten ink must be sent to OCR');
+assert.ok(regBox.canvas, 'Non-empty write-in box must produce cropped canvas');
+
+// Grid-anchored transform without paperDetected
+const gridTf = computeA4Transform({
+  width: 1050,
+  height: 1485,
+  paperDetected: false,
+  gridBox: { x: 33 / 210, y: 89 / 297, w: 144 / 210, h: 144 / 297 },
+});
+assert.ok(Math.abs(gridTf.mmToX(52.5) - tf.mmToX(52.5)) < 1);
+assert.ok(Math.abs(gridTf.mmToY(50.8) - tf.mmToY(50.8)) < 1);
+
+console.log('✓ Participant field label filtering, underline suppression, A4/grid-box transforms, and empty-field handling verified');

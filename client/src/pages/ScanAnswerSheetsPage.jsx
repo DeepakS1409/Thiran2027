@@ -397,6 +397,8 @@ export default function ScanAnswerSheetsPage() {
         rectifiedGridCanvas: pre.rectifiedGridCanvas,
         hLines: pre.hLines,
         vLines: pre.vLines,
+        paperDetected: pre.paperDetected,
+        gridBox: pre.gridBox,
         gridValid: pre.gridValid,
         gridReason: pre.gridReason,
         givenPuzzle: selectedQuestion?.puzzle || null,
@@ -404,15 +406,17 @@ export default function ScanAnswerSheetsPage() {
       });
 
       if (result.detectedQuestionId) setQuestionId(result.detectedQuestionId);
-      if (result.detectedRegNo) setRegisterNumber(result.detectedRegNo);
-      if (result.detectedName) setParticipantName(result.detectedName);
-      if (result.detectedCollege) setCollege(result.detectedCollege);
-      if (result.detectedDepartment) setDepartment(result.detectedDepartment);
+      setRegisterNumber(result.detectedRegNo || '');
+      setParticipantName(result.detectedName || '');
+      setCollege(result.detectedCollege || '');
+      setDepartment(result.detectedDepartment || '');
 
       setOcrMeta({
         qrDecoded: result.qrDecoded,
         headerConfidence: result.headerConfidence,
         detectedRound: result.detectedRound,
+        uncertainFields: result.uncertainFields || [],
+        fieldStatus: result.fieldStatus || {},
       });
 
       const mergedGrid = result.recognizedGrid.map((row, r) =>
@@ -984,9 +988,11 @@ export default function ScanAnswerSheetsPage() {
             )}
           </div>
 
-          {ocrMeta && ocrMeta.headerConfidence < 65 && (
+          {(ocrMeta?.uncertainFields?.length > 0 || (ocrMeta && ocrMeta.headerConfidence < 65)) && (
             <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200">
-              Header OCR confidence is low ({ocrMeta.headerConfidence}%). Please verify participant details manually.
+              {ocrMeta?.uncertainFields?.length > 0
+                ? `Uncertain or unreadable handwriting in: ${ocrMeta.uncertainFields.join(', ')}. Left blank for manual entry.`
+                : `Header OCR confidence is low (${ocrMeta.headerConfidence}%). Please verify participant details manually.`}
             </div>
           )}
 
@@ -1015,9 +1021,16 @@ export default function ScanAnswerSheetsPage() {
               </label>
               <input
                 value={registerNumber}
-                onChange={(e) => setRegisterNumber(e.target.value.toUpperCase())}
+                onChange={(e) => {
+                  setRegisterNumber(e.target.value.toUpperCase());
+                  setOcrMeta((m) => m ? { ...m, uncertainFields: (m.uncertainFields || []).filter((f) => f !== 'registerNumber') } : m);
+                }}
                 placeholder="23CS001"
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs font-mono-code"
+                className={`w-full px-3 py-2 rounded-xl border bg-slate-50 dark:bg-slate-900 text-xs font-mono-code ${
+                  ocrMeta?.uncertainFields?.includes('registerNumber')
+                    ? 'border-amber-400 ring-1 ring-amber-400/50'
+                    : 'border-slate-200 dark:border-slate-700'
+                }`}
               />
             </div>
 
@@ -1027,9 +1040,16 @@ export default function ScanAnswerSheetsPage() {
               </label>
               <input
                 value={participantName}
-                onChange={(e) => setParticipantName(e.target.value)}
+                onChange={(e) => {
+                  setParticipantName(e.target.value);
+                  setOcrMeta((m) => m ? { ...m, uncertainFields: (m.uncertainFields || []).filter((f) => f !== 'participantName') } : m);
+                }}
                 placeholder="Full Name"
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs"
+                className={`w-full px-3 py-2 rounded-xl border bg-slate-50 dark:bg-slate-900 text-xs ${
+                  ocrMeta?.uncertainFields?.includes('participantName')
+                    ? 'border-amber-400 ring-1 ring-amber-400/50'
+                    : 'border-slate-200 dark:border-slate-700'
+                }`}
               />
             </div>
 
@@ -1039,9 +1059,16 @@ export default function ScanAnswerSheetsPage() {
               </label>
               <input
                 value={college}
-                onChange={(e) => setCollege(e.target.value)}
+                onChange={(e) => {
+                  setCollege(e.target.value);
+                  setOcrMeta((m) => m ? { ...m, uncertainFields: (m.uncertainFields || []).filter((f) => f !== 'college') } : m);
+                }}
                 placeholder="College Name"
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs"
+                className={`w-full px-3 py-2 rounded-xl border bg-slate-50 dark:bg-slate-900 text-xs ${
+                  ocrMeta?.uncertainFields?.includes('college')
+                    ? 'border-amber-400 ring-1 ring-amber-400/50'
+                    : 'border-slate-200 dark:border-slate-700'
+                }`}
               />
             </div>
 
@@ -1051,9 +1078,16 @@ export default function ScanAnswerSheetsPage() {
               </label>
               <input
                 value={department}
-                onChange={(e) => setDepartment(e.target.value)}
+                onChange={(e) => {
+                  setDepartment(e.target.value);
+                  setOcrMeta((m) => m ? { ...m, uncertainFields: (m.uncertainFields || []).filter((f) => f !== 'department') } : m);
+                }}
                 placeholder="CSE / ECE / IT"
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs"
+                className={`w-full px-3 py-2 rounded-xl border bg-slate-50 dark:bg-slate-900 text-xs ${
+                  ocrMeta?.uncertainFields?.includes('department')
+                    ? 'border-amber-400 ring-1 ring-amber-400/50'
+                    : 'border-slate-200 dark:border-slate-700'
+                }`}
               />
             </div>
 
