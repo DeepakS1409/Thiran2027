@@ -29,7 +29,9 @@ export default function ParticipantsPage({ onOpenQrScanner }) {
   const [maxScore, setMaxScore] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null);
-  const [topN, setTopN] = useState(20);
+  const [topN, setTopN] = useState('');
+  const [round2Preview, setRound2Preview] = useState(null);
+  const [round2Summary, setRound2Summary] = useState(null);
 
   const [form, setForm] = useState({
     name: '',
@@ -148,6 +150,17 @@ export default function ParticipantsPage({ onOpenQrScanner }) {
     toast.success('Exported participants Excel list.');
   };
 
+  const handleToggleEligibility = async (p) => {
+    const nextEligible = p.isEligible === false;
+    try {
+      await api.put(`/participants/${p._id}/eligibility`, { isEligible: nextEligible });
+      toast.success(`${p.name} marked ${nextEligible ? 'Eligible' : 'Not Eligible'}.`);
+      loadParticipants();
+    } catch (err) {
+      toast.error(err.message);
+    }
+  };
+
   const handleToggleQualify = async (p) => {
     try {
       await api.put(`/participants/${p._id}/qualify`, {
@@ -163,8 +176,28 @@ export default function ParticipantsPage({ onOpenQrScanner }) {
   };
 
   const handleQualifyTopN = async () => {
+    const target = Number(topN);
+    if (!Number.isInteger(target) || target < 1) {
+      toast.error('Enter a valid Round 2 selection target count (minimum 1).');
+      return;
+    }
     try {
-      const res = await api.post('/participants/bulk-qualify-top', { topN });
+      const res = await api.post('/participants/bulk-qualify-top', { topN: target, preview: true });
+      setRound2Preview(res);
+    } catch (err) {
+      toast.error(err.message);
+    }
+  };
+
+  const handleConfirmRound2 = async () => {
+    if (!round2Preview) return;
+    try {
+      const res = await api.post('/participants/bulk-qualify-top', {
+        topN: round2Preview.targetCount,
+        preview: false,
+      });
+      setRound2Summary(res);
+      setRound2Preview(null);
       toast.success(res.message);
       loadParticipants();
     } catch (err) {
@@ -300,29 +333,47 @@ export default function ParticipantsPage({ onOpenQrScanner }) {
       </div>
 
       {/* Round 2 Qualification Control Bar */}
-      <div className="rounded-2xl bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 p-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
-          <Award className="w-4 h-4 text-violet-600 dark:text-violet-400" />
-          <span>
-            <strong>Round 2 Qualification:</strong> Qualify top Round 1 scorers or toggle individual participants below.
-          </span>
+      <div className="rounded-2xl bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+            <Award className="w-4 h-4 text-violet-600 dark:text-violet-400" />
+            <span>
+              <strong>Round 2 Selection (Eligible Only + Cutoff Tie Inclusion):</strong> Enter target count; all eligible participants tied at the cutoff score are included.
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <input
+              type="number"
+              min={1}
+              placeholder="Target (e.g. 75)"
+              value={topN}
+              onChange={(e) => setTopN(e.target.value)}
+              className="w-32 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs"
+            />
+            <button
+              onClick={handleQualifyTopN}
+              className="px-3.5 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-semibold"
+            >
+              Preview &amp; Select Round 2
+            </button>
+          </div>
         </div>
-        <div className="flex items-center gap-2">
-          <input
-            type="number"
-            min={1}
-            max={200}
-            value={topN}
-            onChange={(e) => setTopN(Number(e.target.value) || 1)}
-            className="w-16 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs"
-          />
-          <button
-            onClick={handleQualifyTopN}
-            className="px-3.5 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-semibold"
-          >
-            Qualify Top {topN} from Round 1
-          </button>
-        </div>
+        {round2Summary && (
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs pt-2 border-t border-slate-200 dark:border-slate-800">
+            <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-900">
+              Target: <strong>{round2Summary.targetCount}</strong>
+            </div>
+            <div className="p-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300">
+              Actual Selected: <strong>{round2Summary.actualSelectedCount}</strong>
+            </div>
+            <div className="p-2 rounded-lg bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300">
+              Cutoff Tie Count: <strong>{round2Summary.tieCount}</strong>
+            </div>
+            <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-900">
+              Cutoff Score: <strong>{round2Summary.cutoffScore ?? '—'}</strong>
+            </div>
+          </div>
+        )}
       </div>
 
       {loading ? (
@@ -348,6 +399,7 @@ export default function ParticipantsPage({ onOpenQrScanner }) {
                   <th className="px-4 py-3 font-medium">Mobile No.</th>
                   <th className="px-4 py-3 font-medium">Round</th>
                   <th className="px-4 py-3 font-medium">Question / Score</th>
+                  <th className="px-4 py-3 font-medium text-center">Eligibility</th>
                   <th className="px-4 py-3 font-medium text-center">Round 2 Qualified</th>
                   <th className="px-4 py-3 font-medium text-right">Actions</th>
                 </tr>
@@ -375,15 +427,32 @@ export default function ParticipantsPage({ onOpenQrScanner }) {
                     </td>
                     <td className="px-4 py-3 text-center">
                       <button
-                        onClick={() => handleToggleQualify(p)}
+                        onClick={() => handleToggleEligibility(p)}
                         className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
-                          p.qualifiedForRound2
-                            ? 'bg-emerald-100 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
-                            : 'bg-slate-100 dark:bg-slate-800 text-slate-500'
+                          p.isEligible !== false
+                            ? 'bg-blue-100 dark:bg-blue-950/50 text-blue-700 dark:text-cyan-300'
+                            : 'bg-rose-100 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300'
                         }`}
                       >
-                        {p.qualifiedForRound2 ? 'Qualified' : 'Not Qualified'}
+                        {p.isEligible !== false ? 'Eligible' : 'Not Eligible'}
                       </button>
+                    </td>
+                    <td className="px-4 py-3 text-center">
+                      <div className="flex flex-col items-center gap-0.5">
+                        <button
+                          onClick={() => handleToggleQualify(p)}
+                          className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
+                            p.qualifiedForRound2
+                              ? 'bg-emerald-100 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                              : 'bg-slate-100 dark:bg-slate-800 text-slate-500'
+                          }`}
+                        >
+                          {p.qualifiedForRound2 ? 'Qualified' : 'Not Qualified'}
+                        </button>
+                        {p.qualifiedForRound2 && p.round2SelectionReason && (
+                          <span className="text-[10px] text-slate-400">{p.round2SelectionReason}</span>
+                        )}
+                      </div>
                     </td>
                     <td className="px-4 py-3 text-right">
                       <button
@@ -476,6 +545,20 @@ export default function ParticipantsPage({ onOpenQrScanner }) {
         confirmLabel="Remove"
         onConfirm={handleDelete}
         onCancel={() => setDeleteTarget(null)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(round2Preview)}
+        title="Confirm Round 2 Selection"
+        message={
+          round2Preview
+            ? `Target: ${round2Preview.targetCount} | Actual Selected: ${round2Preview.actualSelectedCount} | Cutoff Score: ${round2Preview.cutoffScore ?? 'N/A'} | Tied at Cutoff: ${round2Preview.tieCount} | Non-Eligible Excluded: ${round2Preview.ineligibleExcludedCount}. Proceed to update Round 2 qualification?`
+            : ''
+        }
+        confirmLabel="Confirm Round 2 Selection"
+        variant="primary"
+        onConfirm={handleConfirmRound2}
+        onCancel={() => setRound2Preview(null)}
       />
     </div>
   );

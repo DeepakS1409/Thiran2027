@@ -1,6 +1,7 @@
 const express = require('express');
 const dal = require('../services/dal');
 const { requireAuth } = require('../middleware/auth');
+const { computeWinnerSelection } = require('../utils/selectionEngine');
 
 const router = express.Router();
 
@@ -238,6 +239,205 @@ router.post('/approve-all', requireAuth, async (req, res) => {
     });
 
     return res.json({ approvedCount: items.length, message: `Approved ${items.length} result(s) for publishing.` });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+async function persistWinnerSelectionResult(result, participants) {
+  const confirmedByReg = new Map(result.confirmedWinners.map((w) => [w.registerNumber, w]));
+  const round3ByReg = new Map(result.round3Participants.map((r) => [r.registerNumber, r]));
+  const notSelByReg = new Map(result.notSelected.map((n) => [n.registerNumber, n]));
+
+  for (const p of participants) {
+    const reg = String(p.registerNumber || '').trim().toUpperCase();
+    if (p.isEligible === false) {
+      await dal.participants.findOneAndUpdate(
+        { _id: p._id },
+        {
+          $set: {
+            qualifiedForRound3: false,
+            round3TieReason: '',
+            winnerStatus: 'none',
+            finalWinnerRank: null,
+            winnerSelectionReason: '',
+          },
+        }
+      );
+      continue;
+    }
+
+    const w = confirmedByReg.get(reg);
+    if (w) {
+      await dal.participants.findOneAndUpdate(
+        { _id: p._id },
+        {
+          $set: {
+            qualifiedForRound3: Boolean(w.qualifiedForRound3),
+            round3TieReason: w.round3TieReason || '',
+            winnerStatus: 'confirmed',
+            finalWinnerRank: w.finalWinnerRank,
+            winnerSelectionReason: w.winnerSelectionReason,
+          },
+        }
+      );
+      continue;
+    }
+
+    const r3 = round3ByReg.get(reg);
+    if (r3) {
+      await dal.participants.findOneAndUpdate(
+        { _id: p._id },
+        {
+          $set: {
+            qualifiedForRound3: true,
+            round3TieReason: r3.round3TieReason || '',
+            winnerStatus: r3.winnerStatus,
+            finalWinnerRank: null,
+            winnerSelectionReason: r3.winnerSelectionReason,
+          },
+        }
+      );
+      continue;
+    }
+
+    const ns = notSelByReg.get(reg);
+    await dal.participants.findOneAndUpdate(
+      { _id: p._id },
+      {
+        $set: {
+          qualifiedForRound3: Boolean(ns?.qualifiedForRound3),
+          round3TieReason: ns?.round3TieReason || '',
+          winnerStatus: 'none',
+          finalWinnerRank: null,
+          winnerSelectionReason: ns?.winnerSelectionReason || '',
+        },
+      }
+    );
+  }
+}
+
+// Admin-configured Winner Selection + Round 3 Tie Identification
+router.post('/winner-selection', requireAuth, async (req, res) => {
+  try {
+    const rawTarget = Number(req.body?.winnerTarget);
+    if (!Number.isInteger(rawTarget) || rawTarget < 1) {
+      return res.status(400).json({ error: 'Winner target count must be a positive integer.' });
+    }
+    const preview = Boolean(req.body?.preview);
+
+    const [r2Evals, participants] = await Promise.all([
+      dal.evaluations.find({ round: 2 }),
+      dal.participants.find({}),
+    ]);
+
+    const result = computeWinnerSelection(r2Evals, participants, rawTarget);
+
+    if (preview) {
+      return res.json({
+        preview: true,
+        ...result,
+      });
+    }
+
+    await persistWinnerSelectionResult(result, participants);
+    await dal.settings.findOneAndUpdate(
+      { key: 'default' },
+      { $set: { winnerSelectionTarget: rawTarget } }
+    );
+
+    await dal.auditLogs.create({
+      action: 'WINNER_SELECTION',
+      entityType: 'evaluation',
+      entityId: `Top ${rawTarget}`,
+      adminEmail: req.admin.email,
+      details: {
+        winnerTarget: rawTarget,
+        confirmedWinnersCount: result.confirmedWinnersCount,
+        round3Count: result.round3Count,
+        requiresManualDecision: result.requiresManualDecision,
+      },
+    });
+
+    return res.json({
+      preview: false,
+      ...result,
+      message: `Winner selection updated: ${result.confirmedWinnersCount} confirmed winner(s), ${result.round3Count} participant(s) in Round 3 tie resolution.`,
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// List only Round 3 tie-resolution participants + confirmed winners
+router.get('/round3-ties', requireAuth, async (_req, res) => {
+  try {
+    const [r2Evals, participants, settings] = await Promise.all([
+      dal.evaluations.find({ round: 2 }),
+      dal.participants.find({}),
+      dal.settings.findOne({ key: 'default' }),
+    ]);
+    const winnerTarget = Number(settings?.winnerSelectionTarget || 3);
+    const result = computeWinnerSelection(r2Evals, participants, winnerTarget);
+    return res.json({
+      winnerTarget,
+      confirmedWinnersCount: result.confirmedWinnersCount,
+      round3Count: result.round3Count,
+      tieCount: result.tieCount,
+      requiresManualDecision: result.requiresManualDecision,
+      confirmedWinners: result.confirmedWinners,
+      round3Participants: result.round3Participants,
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// Record Round 3 score or manual admin decision for a tied participant
+router.put('/round3-ties/:participantId/resolve', requireAuth, async (req, res) => {
+  try {
+    const { round3Score, manualWinnerRank } = req.body || {};
+    const participant = await dal.participants.findOne({ _id: req.params.participantId });
+    if (!participant) return res.status(404).json({ error: 'Participant not found.' });
+    if (participant.isEligible === false || !participant.qualifiedForRound3) {
+      return res.status(400).json({ error: 'Only eligible Round 3 tie-resolution participants can be updated here.' });
+    }
+
+    const patch = {};
+    if (round3Score !== undefined) {
+      patch.round3Score = round3Score === null || round3Score === '' ? null : Number(round3Score);
+    }
+    if (manualWinnerRank !== undefined) {
+      patch.manualWinnerRank =
+        manualWinnerRank === null || manualWinnerRank === '' ? null : Number(manualWinnerRank);
+    }
+
+    await dal.participants.findOneAndUpdate({ _id: participant._id }, { $set: patch });
+
+    const [r2Evals, participants, settings] = await Promise.all([
+      dal.evaluations.find({ round: 2 }),
+      dal.participants.find({}),
+      dal.settings.findOne({ key: 'default' }),
+    ]);
+
+    const winnerTarget = Number(settings?.winnerSelectionTarget || 3);
+    const result = computeWinnerSelection(r2Evals, participants, winnerTarget);
+    await persistWinnerSelectionResult(result, participants);
+
+    await dal.auditLogs.create({
+      action: 'ROUND3_TIE_RESOLUTION',
+      entityType: 'participant',
+      entityId: String(participant._id),
+      adminEmail: req.admin.email,
+      details: { registerNumber: participant.registerNumber, ...patch, requiresManualDecision: result.requiresManualDecision },
+    });
+
+    return res.json({
+      ...result,
+      message: result.requiresManualDecision
+        ? 'Round 3 tie still remains. Automatic finalization stopped — enter manual admin decision ranks.'
+        : 'Round 3 tie resolution updated.',
+    });
   } catch (err) {
     return res.status(500).json({ error: err.message });
   }

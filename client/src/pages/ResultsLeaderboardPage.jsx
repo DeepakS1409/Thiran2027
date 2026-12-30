@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Trophy, Search, FileSpreadsheet, FileText, CheckCheck } from 'lucide-react';
+import { Trophy, Search, FileSpreadsheet, FileText, CheckCheck, AlertTriangle } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { api } from '../utils/api';
 import { useToast } from '../context/ToastContext';
+import ConfirmDialog from '../components/ConfirmDialog';
 
 export default function ResultsLeaderboardPage() {
   const toast = useToast();
@@ -12,6 +13,9 @@ export default function ResultsLeaderboardPage() {
   const [loading, setLoading] = useState(true);
   const [roundFilter, setRoundFilter] = useState('all');
   const [search, setSearch] = useState('');
+  const [winnerTarget, setWinnerTarget] = useState('');
+  const [winnerPreview, setWinnerPreview] = useState(null);
+  const [winnerState, setWinnerState] = useState(null);
 
   const fetchLeaderboard = useCallback(async () => {
     setLoading(true);
@@ -19,14 +23,68 @@ export default function ResultsLeaderboardPage() {
       const params = new URLSearchParams();
       if (roundFilter !== 'all') params.set('round', roundFilter);
       if (search.trim()) params.set('search', search.trim());
-      const res = await api.get(`/evaluations/leaderboard?${params.toString()}`);
+      const [res, r3Res] = await Promise.all([
+        api.get(`/evaluations/leaderboard?${params.toString()}`),
+        api.get('/evaluations/round3-ties').catch(() => null),
+      ]);
       setRows(res.leaderboard || []);
+      if (r3Res) {
+        setWinnerState(r3Res);
+      }
     } catch (err) {
       toast.error(err.message);
     } finally {
       setLoading(false);
     }
   }, [roundFilter, search, toast]);
+
+  const handlePreviewWinnerSelection = async () => {
+    const target = Number(winnerTarget);
+    if (!Number.isInteger(target) || target < 1) {
+      toast.error('Enter a valid winner target count (e.g. 3, 5, 10).');
+      return;
+    }
+    try {
+      const res = await api.post('/evaluations/winner-selection', {
+        winnerTarget: target,
+        preview: true,
+      });
+      setWinnerPreview(res);
+    } catch (err) {
+      toast.error(err.message);
+    }
+  };
+
+  const handleConfirmWinnerSelection = async () => {
+    if (!winnerPreview) return;
+    try {
+      const res = await api.post('/evaluations/winner-selection', {
+        winnerTarget: winnerPreview.winnerTarget,
+        preview: false,
+      });
+      setWinnerState(res);
+      setWinnerPreview(null);
+      toast.success(res.message);
+      fetchLeaderboard();
+    } catch (err) {
+      toast.error(err.message);
+    }
+  };
+
+  const handleResolveRound3 = async (participantId, payload) => {
+    try {
+      const res = await api.put(`/evaluations/round3-ties/${participantId}/resolve`, payload);
+      setWinnerState(res);
+      if (res.requiresManualDecision) {
+        toast.warning(res.message);
+      } else {
+        toast.success(res.message);
+      }
+      fetchLeaderboard();
+    } catch (err) {
+      toast.error(err.message);
+    }
+  };
 
   useEffect(() => {
     fetchLeaderboard();
@@ -262,11 +320,193 @@ export default function ResultsLeaderboardPage() {
                     </td>
                   </tr>
                 ))}
-              </tbody>
-            </table>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      )}
+
+      {/* Winner Selection & Round 3 Tie Resolution */}
+      <div className="rounded-2xl bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <Trophy className="w-5 h-5 text-amber-500" />
+              Winner Selection &amp; Round 3 Tie Resolution
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Enter the required winner count (e.g. 3, 5, 10). Only participants tied for winner positions qualify for Round 3.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <input
+              type="number"
+              min={1}
+              placeholder="Winner Target (e.g. 3)"
+              value={winnerTarget}
+              onChange={(e) => setWinnerTarget(e.target.value)}
+              className="w-40 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs"
+            />
+            <button
+              type="button"
+              onClick={handlePreviewWinnerSelection}
+              className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold"
+            >
+              Preview &amp; Select Winners
+            </button>
           </div>
         </div>
-      )}
+
+        {winnerState && (
+          <>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                <div className="text-slate-500">Winner Target</div>
+                <div className="text-lg font-bold mt-0.5">{winnerState.winnerTarget}</div>
+              </div>
+              <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/50">
+                <div className="text-emerald-700 dark:text-emerald-300">Final Confirmed Winners</div>
+                <div className="text-lg font-bold text-emerald-700 dark:text-emerald-300 mt-0.5">
+                  {winnerState.confirmedWinnersCount}
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50">
+                <div className="text-amber-700 dark:text-amber-300">Round 3 Tie Count</div>
+                <div className="text-lg font-bold text-amber-700 dark:text-amber-300 mt-0.5">
+                  {winnerState.round3Count}
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                <div className="text-slate-500">Status</div>
+                <div className="text-xs font-bold mt-1">
+                  {winnerState.requiresManualDecision
+                    ? 'Manual Decision Needed'
+                    : winnerState.round3Count > 0
+                      ? 'Round 3 In Progress'
+                      : 'Resolved'}
+                </div>
+              </div>
+            </div>
+
+            {winnerState.confirmedWinners?.length > 0 && (
+              <div className="space-y-2">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                  Confirmed Winners ({winnerState.confirmedWinners.length})
+                </h4>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
+                      <tr>
+                        <th className="py-2 pr-3">Rank</th>
+                        <th className="py-2 pr-3">Reg No.</th>
+                        <th className="py-2 pr-3">Name</th>
+                        <th className="py-2 pr-3">R2 Score</th>
+                        <th className="py-2">Selection Reason</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
+                      {winnerState.confirmedWinners.map((w) => (
+                        <tr key={w.registerNumber}>
+                          <td className="py-2 pr-3 font-bold text-amber-600 dark:text-amber-400">#{w.finalWinnerRank}</td>
+                          <td className="py-2 pr-3 font-mono-code font-semibold">{w.registerNumber}</td>
+                          <td className="py-2 pr-3 font-medium">{w.participantName}</td>
+                          <td className="py-2 pr-3 font-bold">{w.score}/81</td>
+                          <td className="py-2 text-slate-500">{w.winnerSelectionReason}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {winnerState.round3Participants?.length > 0 && (
+              <div className="space-y-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">
+                    Round 3 Tie-Resolution Participants ({winnerState.round3Participants.length})
+                  </h4>
+                  {winnerState.requiresManualDecision && (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-100 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 text-[11px] font-semibold">
+                      <AlertTriangle className="w-3.5 h-3.5" />
+                      Round 3 still tied — Manual Admin Decision required
+                    </span>
+                  )}
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
+                      <tr>
+                        <th className="py-2 pr-3">Reg No.</th>
+                        <th className="py-2 pr-3">Name</th>
+                        <th className="py-2 pr-3">R2 Score</th>
+                        <th className="py-2 pr-3">Tie Reason</th>
+                        <th className="py-2 pr-3">Round 3 Score</th>
+                        <th className="py-2">Manual Decision Rank</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
+                      {winnerState.round3Participants.map((r3) => (
+                        <tr key={r3.registerNumber}>
+                          <td className="py-2 pr-3 font-mono-code font-semibold">{r3.registerNumber}</td>
+                          <td className="py-2 pr-3 font-medium">{r3.participantName}</td>
+                          <td className="py-2 pr-3 font-bold">{r3.score}/81</td>
+                          <td className="py-2 pr-3 text-slate-500">{r3.round3TieReason}</td>
+                          <td className="py-2 pr-3">
+                            <input
+                              type="number"
+                              min={0}
+                              max={81}
+                              defaultValue={r3.participant?.round3Score ?? ''}
+                              placeholder="R3 Score"
+                              onBlur={(e) => {
+                                const v = e.target.value;
+                                if (r3.participant?._id && String(r3.participant?.round3Score ?? '') !== v) {
+                                  handleResolveRound3(r3.participant._id, { round3Score: v });
+                                }
+                              }}
+                              className="w-20 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900"
+                            />
+                          </td>
+                          <td className="py-2">
+                            <input
+                              type="number"
+                              min={1}
+                              defaultValue={r3.participant?.manualWinnerRank ?? ''}
+                              placeholder="Manual Rank"
+                              onBlur={(e) => {
+                                const v = e.target.value;
+                                if (r3.participant?._id && String(r3.participant?.manualWinnerRank ?? '') !== v) {
+                                  handleResolveRound3(r3.participant._id, { manualWinnerRank: v });
+                                }
+                              }}
+                              className="w-24 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900"
+                            />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
+      <ConfirmDialog
+        open={Boolean(winnerPreview)}
+        title="Confirm Winner Selection"
+        message={
+          winnerPreview
+            ? `Winner Target: ${winnerPreview.winnerTarget} | Confirmed Winners: ${winnerPreview.confirmedWinnersCount} | Tied for Round 3: ${winnerPreview.round3Count} | Non-Eligible Excluded: ${winnerPreview.ineligibleExcludedCount}. Proceed?`
+            : ''
+        }
+        confirmLabel="Confirm Winner Selection"
+        variant="primary"
+        onConfirm={handleConfirmWinnerSelection}
+        onCancel={() => setWinnerPreview(null)}
+      />
     </div>
   );
 }

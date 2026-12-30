@@ -1,6 +1,7 @@
 const express = require('express');
 const dal = require('../services/dal');
 const { requireAuth } = require('../middleware/auth');
+const { selectWithCutoffTie } = require('../utils/selectionEngine');
 
 const router = express.Router();
 
@@ -349,14 +350,58 @@ router.put('/:id', requireAuth, async (req, res) => {
   }
 });
 
+router.put('/:id/eligibility', requireAuth, async (req, res) => {
+  try {
+    const isEligible = Boolean(req.body?.isEligible);
+    const updated = await dal.participants.findOneAndUpdate(
+      { _id: req.params.id },
+      {
+        $set: {
+          isEligible,
+          ...(isEligible
+            ? {}
+            : {
+                qualifiedForRound2: false,
+                round2SelectionReason: '',
+                qualifiedForRound3: false,
+                round3TieReason: '',
+                winnerStatus: 'none',
+                finalWinnerRank: null,
+                winnerSelectionReason: '',
+              }),
+        },
+      }
+    );
+    if (!updated) return res.status(404).json({ error: 'Participant not found.' });
+
+    await dal.auditLogs.create({
+      action: 'UPDATE_PARTICIPANT_ELIGIBILITY',
+      entityType: 'participant',
+      entityId: req.params.id,
+      adminEmail: req.admin.email,
+      details: { registerNumber: updated.registerNumber, isEligible },
+    });
+
+    return res.json({ participant: updated });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
 router.put('/:id/qualify', requireAuth, async (req, res) => {
   try {
     const { qualifiedForRound2 } = req.body || {};
+    const existing = await dal.participants.findOne({ _id: req.params.id });
+    if (!existing) return res.status(404).json({ error: 'Participant not found.' });
+    if (qualifiedForRound2 && existing.isEligible === false) {
+      return res.status(400).json({ error: 'Non-eligible participants cannot be qualified for Round 2.' });
+    }
     const updated = await dal.participants.findOneAndUpdate(
       { _id: req.params.id },
       {
         $set: {
           qualifiedForRound2: Boolean(qualifiedForRound2),
+          round2SelectionReason: qualifiedForRound2 ? 'Manual Qualification' : '',
           ...(qualifiedForRound2 ? { roundAssigned: 2 } : {}),
         },
       }
@@ -379,29 +424,99 @@ router.put('/:id/qualify', requireAuth, async (req, res) => {
 
 router.post('/bulk-qualify-top', requireAuth, async (req, res) => {
   try {
-    const topN = Math.max(1, Number(req.body?.topN) || 20);
-    const r1Evals = await dal.evaluations.find({ round: 1 });
-    r1Evals.sort((a, b) => b.score - a.score);
-    const winners = r1Evals.slice(0, topN);
-
-    let qualifiedCount = 0;
-    for (const ev of winners) {
-      const updated = await dal.participants.findOneAndUpdate(
-        { registerNumber: ev.registerNumber },
-        { $set: { qualifiedForRound2: true, roundAssigned: 2 } }
-      );
-      if (updated) qualifiedCount++;
+    const rawTarget = Number(req.body?.topN);
+    if (!Number.isInteger(rawTarget) || rawTarget < 1) {
+      return res.status(400).json({ error: 'Round 2 selection target must be a positive integer.' });
     }
+    const preview = Boolean(req.body?.preview);
+
+    const [r1Evals, participants] = await Promise.all([
+      dal.evaluations.find({ round: 1 }),
+      dal.participants.find({}),
+    ]);
+
+    const result = selectWithCutoffTie(r1Evals, participants, rawTarget);
+
+    if (preview) {
+      return res.json({
+        preview: true,
+        targetCount: result.targetCount,
+        actualSelectedCount: result.actualSelectedCount,
+        cutoffScore: result.cutoffScore,
+        tieCount: result.tieCount,
+        qualifiedThroughTieCount: result.qualifiedThroughTieCount,
+        ineligibleExcludedCount: result.ineligibleExcludedCount,
+        selected: result.selected.map((s) => ({
+          registerNumber: s.registerNumber,
+          participantName: s.participantName,
+          score: s.score,
+          selectionReason: s.selectionReason,
+          qualifiedViaTie: s.qualifiedViaTie,
+        })),
+      });
+    }
+
+    const selectedByReg = new Map(result.selected.map((s) => [s.registerNumber, s]));
+    let qualifiedCount = 0;
+
+    for (const p of participants) {
+      const reg = String(p.registerNumber || '').trim().toUpperCase();
+      const sel = selectedByReg.get(reg);
+      if (sel && p.isEligible !== false) {
+        await dal.participants.findOneAndUpdate(
+          { _id: p._id },
+          {
+            $set: {
+              qualifiedForRound2: true,
+              roundAssigned: 2,
+              round2SelectionReason: sel.selectionReason,
+            },
+          }
+        );
+        qualifiedCount++;
+      } else if (p.qualifiedForRound2) {
+        await dal.participants.findOneAndUpdate(
+          { _id: p._id },
+          {
+            $set: {
+              qualifiedForRound2: false,
+              round2SelectionReason: '',
+            },
+          }
+        );
+      }
+    }
+
+    await dal.settings.findOneAndUpdate(
+      { key: 'default' },
+      { $set: { round2SelectionTarget: rawTarget } }
+    );
 
     await dal.auditLogs.create({
       action: 'BULK_QUALIFY_ROUND2',
       entityType: 'participant',
       entityId: 'Round 2',
       adminEmail: req.admin.email,
-      details: { topN, qualifiedCount },
+      details: {
+        targetCount: result.targetCount,
+        actualSelectedCount: qualifiedCount,
+        cutoffScore: result.cutoffScore,
+        tieCount: result.tieCount,
+        qualifiedThroughTieCount: result.qualifiedThroughTieCount,
+      },
     });
 
-    return res.json({ qualifiedCount, message: `Qualified top ${qualifiedCount} Round 1 participants for Round 2.` });
+    return res.json({
+      preview: false,
+      targetCount: result.targetCount,
+      qualifiedCount,
+      actualSelectedCount: qualifiedCount,
+      cutoffScore: result.cutoffScore,
+      tieCount: result.tieCount,
+      qualifiedThroughTieCount: result.qualifiedThroughTieCount,
+      ineligibleExcludedCount: result.ineligibleExcludedCount,
+      message: `Selected ${qualifiedCount} Round 2 participant(s) (Target: ${result.targetCount}${result.tieCount > 0 ? `, including ${result.tieCount} tied at cutoff score ${result.cutoffScore}` : ''}).`,
+    });
   } catch (err) {
     return res.status(500).json({ error: err.message });
   }
