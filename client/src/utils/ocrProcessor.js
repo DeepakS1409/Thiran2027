@@ -9,6 +9,7 @@ import {
   detectAndRectifySudokuGrid,
   decodeSheetQR,
 } from './cvProcessor.js';
+import { prepareCellTensor28x28, classifyDigitCNN } from './digitCnn.js';
 
 /**
  * Full image preprocessing pipeline:
@@ -573,6 +574,180 @@ export function prepareFieldBoxForOCR(processedCanvas, boxMm, transform) {
   return { empty: false, canvas: outCanvas };
 }
 
+/**
+ * Prepares a cropped Region A write-in box preserving soft grayscale stroke gradients
+ * (for Gemini Vision and grayscale-preserving Tesseract fallback) while suppressing underlines.
+ */
+export function prepareFieldBoxGrayscaleForVision(processedCanvas, boxMm, transform) {
+  if (!transform || !boxMm) return { empty: true, canvas: null, dataUrl: '' };
+
+  const x0 = Math.max(0, Math.round(transform.mmToX(boxMm.x0)));
+  const y0 = Math.max(0, Math.round(transform.mmToY(boxMm.y0)));
+  const x1 = Math.min(processedCanvas.width, Math.round(transform.mmToX(boxMm.x1)));
+  const y1 = Math.min(processedCanvas.height, Math.round(transform.mmToY(boxMm.y1)));
+
+  const sw = x1 - x0;
+  const sh = y1 - y0;
+  if (sw < 16 || sh < 10) return { empty: true, canvas: null, dataUrl: '' };
+
+  const rawCanvas = document.createElement('canvas');
+  rawCanvas.width = sw;
+  rawCanvas.height = sh;
+  const rctx = rawCanvas.getContext('2d');
+  rctx.drawImage(processedCanvas, x0, y0, sw, sh, 0, 0, sw, sh);
+
+  const imgData = rctx.getImageData(0, 0, sw, sh);
+  const gray = gaussianBlur3x3(toGrayscale(imgData.data, sw, sh), sw, sh);
+  const { thresh: otsuT, minVal, maxVal } = computeCellOtsu(gray);
+  if (maxVal - minVal < 18 && maxVal >= 140) {
+    return { empty: true, canvas: null, dataUrl: '' };
+  }
+
+  const adap = adaptiveThreshold(gray, sw, sh, 0.10);
+  const bin = new Uint8Array(sw * sh);
+  for (let i = 0; i < gray.length; i++) {
+    bin[i] = gray[i] <= otsuT || adap[i] ? 1 : 0;
+  }
+
+  // Suppress horizontal underline rules in the bottom 35%
+  const underlineStart = Math.floor(sh * 0.65);
+  const underlineRows = new Uint8Array(sh);
+  for (let y = underlineStart; y < sh; y++) {
+    let rowDark = 0;
+    for (let x = 0; x < sw; x++) {
+      if (bin[y * sw + x]) rowDark++;
+    }
+    if (rowDark >= sw * 0.50) {
+      underlineRows[y] = 1;
+      for (let x = 0; x < sw; x++) bin[y * sw + x] = 0;
+    }
+  }
+
+  let darkCount = 0;
+  for (let i = 0; i < bin.length; i++) {
+    if (bin[i]) darkCount++;
+  }
+  const inkRatio = darkCount / (sw * sh);
+  if (darkCount < 18 || inkRatio < 0.004) {
+    return { empty: true, canvas: null, dataUrl: '' };
+  }
+
+  // Soft-normalized grayscale (whitens paper background & underline, preserves pen anti-aliasing)
+  const span = Math.max(25, maxVal - minVal);
+  const softCanvas = document.createElement('canvas');
+  softCanvas.width = sw;
+  softCanvas.height = sh;
+  const sctx = softCanvas.getContext('2d');
+  const outImg = sctx.createImageData(sw, sh);
+  for (let y = 0; y < sh; y++) {
+    for (let x = 0; x < sw; x++) {
+      const idx = y * sw + x;
+      let v = 255;
+      if (!underlineRows[y]) {
+        const norm = Math.max(0, Math.min(1, (gray[idx] - minVal) / span));
+        v = Math.round(norm * 255);
+      }
+      const p = idx * 4;
+      outImg.data[p] = v;
+      outImg.data[p + 1] = v;
+      outImg.data[p + 2] = v;
+      outImg.data[p + 3] = 255;
+    }
+  }
+  sctx.putImageData(outImg, 0, 0);
+
+  const scale = 2;
+  const pad = 10;
+  const outCanvas = document.createElement('canvas');
+  outCanvas.width = sw * scale + pad * 2;
+  outCanvas.height = sh * scale + pad * 2;
+  const octx = outCanvas.getContext('2d');
+  octx.fillStyle = '#ffffff';
+  octx.fillRect(0, 0, outCanvas.width, outCanvas.height);
+  octx.imageSmoothingEnabled = true;
+  octx.imageSmoothingQuality = 'high';
+  octx.drawImage(softCanvas, 0, 0, sw, sh, pad, pad, sw * scale, sh * scale);
+
+  const dataUrl = typeof outCanvas.toDataURL === 'function' ? outCanvas.toDataURL('image/png') : '';
+  return { empty: false, canvas: outCanvas, dataUrl };
+}
+
+function levenshtein(a, b) {
+  const s = String(a || '').toLowerCase();
+  const t = String(b || '').toLowerCase();
+  if (!s.length) return t.length;
+  if (!t.length) return s.length;
+  const dp = Array.from({ length: s.length + 1 }, (_, i) => [i]);
+  for (let j = 1; j <= t.length; j++) dp[0][j] = j;
+  for (let i = 1; i <= s.length; i++) {
+    for (let j = 1; j <= t.length; j++) {
+      dp[i][j] = Math.min(
+        dp[i - 1][j] + 1,
+        dp[i][j - 1] + 1,
+        dp[i - 1][j - 1] + (s[i - 1] === t[j - 1] ? 0 : 1)
+      );
+    }
+  }
+  return dp[s.length][t.length];
+}
+
+/**
+ * Cross-matches offline OCR participant fields against registered participants
+ * to correct minor character confusions when registerNumber or name closely matches.
+ */
+export function matchParticipantRoster(fieldValues, fieldStatus, participants = []) {
+  if (!Array.isArray(participants) || participants.length === 0) return { matched: false };
+
+  const reg = String(fieldValues.registerNumber || '').trim().toUpperCase();
+  let best = null;
+
+  if (reg) {
+    best = participants.find((p) => String(p.registerNumber || '').toUpperCase() === reg) || null;
+    if (!best && reg.length >= 3) {
+      let bestDist = Infinity;
+      for (const p of participants) {
+        const d = levenshtein(reg, String(p.registerNumber || '').toUpperCase());
+        if (d <= 1 && d < bestDist) {
+          bestDist = d;
+          best = p;
+        }
+      }
+    }
+  }
+
+  if (!best && fieldValues.participantName) {
+    const name = String(fieldValues.participantName).trim().toLowerCase();
+    let bestDist = Infinity;
+    for (const p of participants) {
+      const pName = String(p.name || '').trim().toLowerCase();
+      if (!pName) continue;
+      const d = levenshtein(name, pName);
+      const maxAllowed = Math.max(1, Math.floor(pName.length * 0.2));
+      if (d <= maxAllowed && d < bestDist) {
+        bestDist = d;
+        best = p;
+      }
+    }
+  }
+
+  if (!best) return { matched: false };
+
+  // Only fill empty or low-confidence fields from the matched roster record
+  if (!fieldValues.registerNumber || fieldStatus.registerNumber?.needsReview) {
+    fieldValues.registerNumber = best.registerNumber || fieldValues.registerNumber;
+  }
+  if (!fieldValues.participantName || fieldStatus.participantName?.needsReview) {
+    fieldValues.participantName = best.name || fieldValues.participantName;
+  }
+  if (!fieldValues.college || fieldStatus.college?.needsReview) {
+    fieldValues.college = best.college || fieldValues.college;
+  }
+  if (!fieldValues.department || fieldStatus.department?.needsReview) {
+    fieldValues.department = best.department || fieldValues.department;
+  }
+  return { matched: true, participant: best };
+}
+
 export function parseHeaderFieldsFallback(headerText, fieldSchemas = PARTICIPANT_FIELD_SCHEMAS) {
   const results = {};
   const lines = String(headerText || '')
@@ -697,6 +872,8 @@ export async function analyzeAnswerSheet({
   gridReason = '',
   givenPuzzle = null,
   fieldSchemas = PARTICIPANT_FIELD_SCHEMAS,
+  recognizeHandwritingOnline = null,
+  participants = [],
   onProgress = () => {},
 }) {
   const has10Boundaries =
@@ -767,35 +944,82 @@ export async function analyzeAnswerSheet({
     const fieldValues = {};
     const fieldStatus = {};
     const uncertainFields = [];
+    let regionAEngine = 'offline-tesseract';
+    let geminiQuotaExhausted = false;
+    let geminiNotice = '';
 
     if (transform) {
-      await worker.setParameters({
-        tessedit_char_whitelist: '',
-        tessedit_pageseg_mode: PSM.SINGLE_LINE,
-      });
+      const preparedBoxes = new Map();
+      const onlinePayload = [];
 
       for (const field of fieldSchemas) {
-        const preparedBox = prepareFieldBoxForOCR(processedCanvas, field.valueBoxMm, transform);
-        if (preparedBox.empty || !preparedBox.canvas) {
+        const box = prepareFieldBoxGrayscaleForVision(processedCanvas, field.valueBoxMm, transform);
+        preparedBoxes.set(field.key, box);
+        if (!box.empty && box.dataUrl) {
+          onlinePayload.push({
+            key: field.key,
+            label: field.labelAliases?.[0] || field.key,
+            imageBase64: box.dataUrl,
+          });
+        }
+      }
+
+      let onlineFields = null;
+      if (onlinePayload.length > 0 && typeof recognizeHandwritingOnline === 'function') {
+        try {
+          onProgress('Region A: Recognizing handwritten details (Gemini Free Tier)...');
+          const onlineRes = await recognizeHandwritingOnline(onlinePayload);
+          if (onlineRes?.ok && onlineRes.fields) {
+            onlineFields = onlineRes.fields;
+            regionAEngine = `gemini (${onlineRes.model || 'gemini-2.5-flash-lite'})`;
+          } else {
+            geminiQuotaExhausted = Boolean(onlineRes?.quotaExhausted);
+            geminiNotice = onlineRes?.reason || 'Switched to free offline OCR.';
+          }
+        } catch (err) {
+          geminiNotice = err?.message || 'Gemini API unreachable. Using free offline OCR.';
+        }
+      }
+
+      if (!onlineFields && onlinePayload.length > 0) {
+        onProgress('Region A: Running offline handwriting OCR + roster match...');
+        await worker.setParameters({
+          tessedit_char_whitelist: '',
+          tessedit_pageseg_mode: PSM.SINGLE_LINE,
+        });
+      }
+
+      for (const field of fieldSchemas) {
+        const box = preparedBoxes.get(field.key);
+        if (!box || box.empty || !box.canvas) {
           fieldValues[field.key] = '';
           fieldStatus[field.key] = { value: '', confidence: 0, empty: true, needsReview: false };
           continue;
         }
 
-        const fieldRes = await worker.recognize(preparedBox.canvas);
-        const conf = Math.round(fieldRes.data.confidence || 0);
-        const validated = sanitizeAndValidateFieldValue(
-          fieldRes.data.text || '',
-          field,
-          conf,
-          55,
-          fieldSchemas
-        );
+        let rawText = '';
+        let conf = 0;
+        if (onlineFields && onlineFields[field.key]) {
+          rawText = onlineFields[field.key].value || '';
+          conf = Number(onlineFields[field.key].confidence || 0);
+        } else {
+          const fieldRes = await worker.recognize(box.canvas);
+          rawText = fieldRes.data.text || '';
+          conf = Math.round(fieldRes.data.confidence || 0);
+        }
 
+        const validated = sanitizeAndValidateFieldValue(rawText, field, conf, 55, fieldSchemas);
         fieldValues[field.key] = validated.value;
         fieldStatus[field.key] = validated;
         if (validated.needsReview) {
           uncertainFields.push(field.key);
+        }
+      }
+
+      if (!onlineFields && participants.length > 0) {
+        const rosterMatch = matchParticipantRoster(fieldValues, fieldStatus, participants);
+        if (rosterMatch.matched) {
+          regionAEngine = 'offline-tesseract+roster';
         }
       }
     } else {
@@ -813,6 +1037,9 @@ export async function analyzeAnswerSheet({
           uncertainFields.push(field.key);
         }
       }
+      if (participants.length > 0) {
+        matchParticipantRoster(fieldValues, fieldStatus, participants);
+      }
     }
 
     const detectedName = fieldValues.participantName || '';
@@ -820,79 +1047,121 @@ export async function analyzeAnswerSheet({
     const detectedCollege = fieldValues.college || '';
     const detectedDepartment = fieldValues.department || '';
 
-    // 2. Recognize all 81 cells individually from rectifiedGridCanvas using hLines[0..9] and vLines[0..9]
-    await worker.setParameters({
-      tessedit_char_whitelist: '123456789',
-      tessedit_pageseg_mode: PSM.SINGLE_CHAR,
-    });
-
+    // REGION B: 9x9 Sudoku digits (81 cells) via in-browser ONNX handwritten digit CNN (offline, zero API calls)
     const recognizedGrid = Array.from({ length: 9 }, () => Array(9).fill(0));
     const confidenceGrid = Array.from({ length: 9 }, () => Array(9).fill(100));
-    const retryCells = [];
+    let regionBEngine = 'onnx-digit-cnn';
+    let useTesseractFallback = false;
 
-    for (let r = 0; r < 9; r++) {
-      onProgress(`Recognizing Sudoku row ${r + 1} of 9...`);
-      for (let c = 0; c < 9; c++) {
-        if (givenPuzzle && givenPuzzle[r]?.[c] > 0) {
-          recognizedGrid[r][c] = givenPuzzle[r][c];
-          confidenceGrid[r][c] = 100;
-          continue;
-        }
+    try {
+      for (let r = 0; r < 9; r++) {
+        onProgress(`Region B (Digit CNN): Recognizing row ${r + 1} of 9...`);
+        for (let c = 0; c < 9; c++) {
+          if (givenPuzzle && givenPuzzle[r]?.[c] > 0) {
+            recognizedGrid[r][c] = givenPuzzle[r][c];
+            confidenceGrid[r][c] = 100;
+            continue;
+          }
 
-        const prepared = prepareCellForOCR(
-          rectifiedGridCanvas,
-          vLines[c],
-          hLines[r],
-          vLines[c + 1],
-          hLines[r + 1]
-        );
+          const prepared = prepareCellTensor28x28(
+            rectifiedGridCanvas,
+            vLines[c],
+            hLines[r],
+            vLines[c + 1],
+            hLines[r + 1]
+          );
 
-        if (prepared.status === 'empty') {
-          recognizedGrid[r][c] = 0;
-          confidenceGrid[r][c] = 100;
-          continue;
-        }
+          if (prepared.status === 'empty') {
+            recognizedGrid[r][c] = 0;
+            confidenceGrid[r][c] = 100;
+            continue;
+          }
 
-        if (prepared.status === 'uncertain' || !prepared.cellCanvas) {
-          recognizedGrid[r][c] = 0;
-          confidenceGrid[r][c] = 35;
-          continue;
-        }
+          if (prepared.status === 'uncertain' || !prepared.tensor) {
+            recognizedGrid[r][c] = 0;
+            confidenceGrid[r][c] = 35;
+            continue;
+          }
 
-        const res = await worker.recognize(prepared.cellCanvas);
-        const digitStr = (res.data.text || '').replace(/[^1-9]/g, '');
-        if (digitStr.length === 1) {
-          recognizedGrid[r][c] = parseInt(digitStr[0], 10);
-          confidenceGrid[r][c] = Math.round(res.data.confidence || 0);
-        } else if (digitStr.length > 1) {
-          // Ambiguous multi-digit or overwritten handwriting
-          recognizedGrid[r][c] = parseInt(digitStr[0], 10);
-          confidenceGrid[r][c] = Math.min(55, Math.round(res.data.confidence || 50));
-        } else {
-          // Queue for fallback PSM.SINGLE_WORD pass before marking uncertain
-          retryCells.push({ r, c, cellCanvas: prepared.cellCanvas });
+          const pred = await classifyDigitCNN(prepared.tensor);
+          recognizedGrid[r][c] = pred.digit;
+          confidenceGrid[r][c] = pred.confidence;
         }
       }
+    } catch {
+      useTesseractFallback = true;
+      regionBEngine = 'tesseract-fallback';
     }
 
-    if (retryCells.length > 0) {
-      onProgress(`Re-checking ${retryCells.length} cell(s) with alternate OCR mode...`);
+    if (useTesseractFallback) {
       await worker.setParameters({
         tessedit_char_whitelist: '123456789',
-        tessedit_pageseg_mode: PSM.SINGLE_WORD,
+        tessedit_pageseg_mode: PSM.SINGLE_CHAR,
       });
-      for (const item of retryCells) {
-        const res = await worker.recognize(item.cellCanvas);
-        const digitStr = (res.data.text || '').replace(/[^1-9]/g, '');
-        if (digitStr.length === 1) {
-          recognizedGrid[item.r][item.c] = parseInt(digitStr[0], 10);
-          confidenceGrid[item.r][item.c] = Math.round(res.data.confidence || 0);
-        } else if (digitStr.length > 1) {
-          recognizedGrid[item.r][item.c] = parseInt(digitStr[0], 10);
-          confidenceGrid[item.r][item.c] = Math.min(55, Math.round(res.data.confidence || 50));
-        } else {
-          recognizedGrid[item.r][item.c] = 0;
-          confidenceGrid[item.r][item.c] = 35;
+      const retryCells = [];
+
+      for (let r = 0; r < 9; r++) {
+        onProgress(`Region B (Offline OCR fallback): Recognizing row ${r + 1} of 9...`);
+        for (let c = 0; c < 9; c++) {
+          if (givenPuzzle && givenPuzzle[r]?.[c] > 0) {
+            recognizedGrid[r][c] = givenPuzzle[r][c];
+            confidenceGrid[r][c] = 100;
+            continue;
+          }
+
+          const prepared = prepareCellForOCR(
+            rectifiedGridCanvas,
+            vLines[c],
+            hLines[r],
+            vLines[c + 1],
+            hLines[r + 1]
+          );
+
+          if (prepared.status === 'empty') {
+            recognizedGrid[r][c] = 0;
+            confidenceGrid[r][c] = 100;
+            continue;
+          }
+
+          if (prepared.status === 'uncertain' || !prepared.cellCanvas) {
+            recognizedGrid[r][c] = 0;
+            confidenceGrid[r][c] = 35;
+            continue;
+          }
+
+          const res = await worker.recognize(prepared.cellCanvas);
+          const digitStr = (res.data.text || '').replace(/[^1-9]/g, '');
+          if (digitStr.length === 1) {
+            recognizedGrid[r][c] = parseInt(digitStr[0], 10);
+            confidenceGrid[r][c] = Math.round(res.data.confidence || 0);
+          } else if (digitStr.length > 1) {
+            recognizedGrid[r][c] = parseInt(digitStr[0], 10);
+            confidenceGrid[r][c] = Math.min(55, Math.round(res.data.confidence || 50));
+          } else {
+            retryCells.push({ r, c, cellCanvas: prepared.cellCanvas });
+          }
+        }
+      }
+
+      if (retryCells.length > 0) {
+        onProgress(`Re-checking ${retryCells.length} cell(s) with alternate OCR mode...`);
+        await worker.setParameters({
+          tessedit_char_whitelist: '123456789',
+          tessedit_pageseg_mode: PSM.SINGLE_WORD,
+        });
+        for (const item of retryCells) {
+          const res = await worker.recognize(item.cellCanvas);
+          const digitStr = (res.data.text || '').replace(/[^1-9]/g, '');
+          if (digitStr.length === 1) {
+            recognizedGrid[item.r][item.c] = parseInt(digitStr[0], 10);
+            confidenceGrid[item.r][item.c] = Math.round(res.data.confidence || 0);
+          } else if (digitStr.length > 1) {
+            recognizedGrid[item.r][item.c] = parseInt(digitStr[0], 10);
+            confidenceGrid[item.r][item.c] = Math.min(55, Math.round(res.data.confidence || 50));
+          } else {
+            recognizedGrid[item.r][item.c] = 0;
+            confidenceGrid[item.r][item.c] = 35;
+          }
         }
       }
     }
@@ -923,6 +1192,10 @@ export async function analyzeAnswerSheet({
       recognizedGrid,
       confidenceGrid,
       scanValidation,
+      regionAEngine,
+      regionBEngine,
+      geminiQuotaExhausted,
+      geminiNotice,
     };
   } finally {
     await worker.terminate();

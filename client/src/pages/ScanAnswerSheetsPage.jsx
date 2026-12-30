@@ -66,6 +66,7 @@ export default function ScanAnswerSheetsPage() {
 
   // Question & Participant metadata
   const [questions, setQuestions] = useState([]);
+  const [participants, setParticipants] = useState([]);
   const [questionId, setQuestionId] = useState('');
   const [selectedQuestion, setSelectedQuestion] = useState(null);
   const [registerNumber, setRegisterNumber] = useState('');
@@ -106,6 +107,7 @@ export default function ScanAnswerSheetsPage() {
 
   useEffect(() => {
     api.get('/questions').then((res) => setQuestions(res.questions || [])).catch(() => {});
+    api.get('/participants').then((res) => setParticipants(res.participants || [])).catch(() => {});
     api
       .get('/settings')
       .then((res) => {
@@ -402,6 +404,8 @@ export default function ScanAnswerSheetsPage() {
         gridValid: pre.gridValid,
         gridReason: pre.gridReason,
         givenPuzzle: selectedQuestion?.puzzle || null,
+        recognizeHandwritingOnline: (fields) => api.post('/ocr/handwriting', { fields }),
+        participants,
         onProgress: setOcrStatus,
       });
 
@@ -417,7 +421,15 @@ export default function ScanAnswerSheetsPage() {
         detectedRound: result.detectedRound,
         uncertainFields: result.uncertainFields || [],
         fieldStatus: result.fieldStatus || {},
+        regionAEngine: result.regionAEngine,
+        regionBEngine: result.regionBEngine,
+        geminiQuotaExhausted: result.geminiQuotaExhausted,
+        geminiNotice: result.geminiNotice,
       });
+
+      if (result.geminiQuotaExhausted) {
+        toast.warning(result.geminiNotice || 'Gemini free-tier quota exhausted. Using free offline OCR.');
+      }
 
       const mergedGrid = result.recognizedGrid.map((row, r) =>
         row.map((val, c) =>
@@ -987,6 +999,23 @@ export default function ScanAnswerSheetsPage() {
               </span>
             )}
           </div>
+
+          {ocrMeta?.regionAEngine && (
+            <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+              <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800">
+                Region A: <strong>{ocrMeta.regionAEngine}</strong>
+              </span>
+              <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800">
+                Region B: <strong>{ocrMeta.regionBEngine}</strong>
+              </span>
+            </div>
+          )}
+
+          {ocrMeta?.geminiNotice && (
+            <div className="p-2.5 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 text-xs text-blue-800 dark:text-blue-200">
+              {ocrMeta.geminiNotice}
+            </div>
+          )}
 
           {(ocrMeta?.uncertainFields?.length > 0 || (ocrMeta && ocrMeta.headerConfidence < 65)) && (
             <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200">

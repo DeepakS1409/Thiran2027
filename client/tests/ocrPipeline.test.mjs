@@ -23,7 +23,19 @@ function makeMockCanvas(width = 720, height = 720, pixelFn = null) {
         fillStyle: '#ffffff',
         imageSmoothingEnabled: true,
         imageSmoothingQuality: 'high',
-        fillRect() {},
+        fillRect(fx = 0, fy = 0, fw = self.width, fh = self.height) {
+          const isBlack = String(this.fillStyle).toLowerCase() === '#000000';
+          const v = isBlack ? 0 : 255;
+          for (let y = Math.max(0, fy); y < Math.min(self.height, fy + fh); y++) {
+            for (let x = Math.max(0, fx); x < Math.min(self.width, fx + fw); x++) {
+              const idx = (y * self.width + x) * 4;
+              self._data[idx] = v;
+              self._data[idx + 1] = v;
+              self._data[idx + 2] = v;
+              self._data[idx + 3] = 255;
+            }
+          }
+        },
         drawImage(src, sx, sy, sw, sh, dx, dy, dw, dh) {
           if (!src?._data) return;
           for (let y = 0; y < dh; y++) {
@@ -83,7 +95,10 @@ const {
   parseHeaderFieldsFallback,
   computeRegionABounds,
   validateScanStructure,
+  matchParticipantRoster,
 } = await import('../src/utils/ocrProcessor.js');
+const { prepareCellTensor28x28, classifyDigitCNN } = await import('../src/utils/digitCnn.js');
+const fs = await import('node:fs');
 
 // 1. Test 81 cells: thin '1'-like vertical stroke in (r=0,c=0), thick block in (r=4,c=5), smudge in (r=8,c=8), empty elsewhere
 const rectCanvas = makeMockCanvas(720, 720, (x, y) => {
@@ -279,3 +294,46 @@ const invalidLabel = validateScanStructure({
 assert.equal(invalidLabel.valid, false);
 
 console.log('✓ Region A/B separation and strict 9×9 (81-cell) validation verified');
+
+// 7. Test offline ONNX Digit CNN (mnist-12.onnx) on synthetic handwritten-style digits (1, 4, 7)
+const modelBytes = fs.readFileSync(new URL('../public/models/mnist-12.onnx', import.meta.url));
+const cnnCanvas = makeMockCanvas(720, 720, (x, y) => {
+  // Cell (0,0): [0..80, 0..80] -> digit '1' (slightly tilted vertical stroke, ~6px pen width)
+  const cx1 = 40 + (y - 40) * 0.08;
+  if (x >= cx1 - 3 && x <= cx1 + 3 && y >= 18 && y <= 62) return 20;
+  // Cell (0,1): [80..160, 0..80] -> digit '7' (top bar + diagonal down-left, ~6px pen width)
+  if (y >= 19 && y <= 25 && x >= 100 && x <= 140) return 20;
+  const diagX = 136 - (y - 22) * 0.55;
+  if (y >= 22 && y <= 60 && x >= diagX - 3 && x <= diagX + 3) return 20;
+  return 250;
+});
+
+const t0 = Date.now();
+const cell1 = prepareCellTensor28x28(cnnCanvas, lines[0], lines[0], lines[1], lines[1]);
+assert.equal(cell1.status, 'digit');
+const pred1 = await classifyDigitCNN(cell1.tensor, modelBytes);
+assert.equal(pred1.digit, 1, `Expected CNN to classify '1', got ${pred1.digit} (${pred1.confidence}%)`);
+
+const cell7 = prepareCellTensor28x28(cnnCanvas, lines[1], lines[0], lines[2], lines[1]);
+assert.equal(cell7.status, 'digit');
+const pred7 = await classifyDigitCNN(cell7.tensor, modelBytes);
+assert.equal(pred7.digit, 7, `Expected CNN to classify '7', got ${pred7.digit} (${pred7.confidence}%)`);
+const cnnMs = Date.now() - t0;
+
+// 8. Test offline participant roster fuzzy matching
+const fVals = { participantName: 'Deepk S', registerNumber: '01', college: '', department: '' };
+const fStat = {
+  participantName: { needsReview: true },
+  registerNumber: { needsReview: false },
+  college: { needsReview: false },
+  department: { needsReview: false },
+};
+const rosterRes = matchParticipantRoster(fVals, fStat, [
+  { registerNumber: '01', name: 'Deepak S', college: 'SECE', department: 'IT' },
+]);
+assert.equal(rosterRes.matched, true);
+assert.equal(fVals.participantName, 'Deepak S');
+assert.equal(fVals.college, 'SECE');
+assert.equal(fVals.department, 'IT');
+
+console.log(`✓ In-browser ONNX Digit CNN (1 & 7 in ${cnnMs}ms) and offline roster fuzzy match verified`);

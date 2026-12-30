@@ -28,6 +28,7 @@ const verificationRoutes = require('./routes/verification');
 const userRoutes = require('./routes/users');
 const migrationRoutes = require('./routes/migration');
 const cleanupRoutes = require('./routes/cleanup');
+const ocrRoutes = require('./routes/ocr');
 
 const envConfig = validateEnv();
 const app = express();
@@ -112,6 +113,7 @@ app.use('/api/verification', verificationRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/migration', migrationRoutes);
 app.use('/api/cleanup', cleanupRoutes);
+app.use('/api/ocr', ocrRoutes);
 
 async function seedDefaultAdmin() {
   const adminEmail = (process.env.ADMIN_EMAIL || 'admin@sece.ac.in').toLowerCase().trim();
