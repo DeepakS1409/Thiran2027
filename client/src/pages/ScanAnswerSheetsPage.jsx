@@ -87,6 +87,9 @@ export default function ScanAnswerSheetsPage({ presetScanTarget = null }) {
   // Grid & confidence state
   const [recognizedGrid, setRecognizedGrid] = useState(EMPTY_GRID);
   const [confidenceGrid, setConfidenceGrid] = useState(FULL_CONF);
+  const [cellCropsGrid, setCellCropsGrid] = useState(null);
+  const [selectedCell, setSelectedCell] = useState(null);
+  const [correctionHistory, setCorrectionHistory] = useState([]);
   const [lowConfThreshold, setLowConfThreshold] = useState(70);
   const [gridVerified, setGridVerified] = useState(false);
   const manualValuesRef = useRef(Array.from({ length: 9 }, () => Array(9).fill(0)));
@@ -476,6 +479,22 @@ export default function ScanAnswerSheetsPage({ presetScanTarget = null }) {
 
       setRecognizedGrid(mergedGrid);
       setConfidenceGrid(mergedConf);
+      setCellCropsGrid(result.cellCropsGrid || null);
+      setCorrectionHistory([]);
+
+      // Auto-select first uncertain non-given cell for visual inspection
+      let firstUncertain = null;
+      const activePuzzle =
+        (questions.find((q) => q.questionId === (result.detectedQuestionId || questionId)) || selectedQuestion)?.puzzle;
+      for (let r = 0; r < 9 && !firstUncertain; r++) {
+        for (let c = 0; c < 9 && !firstUncertain; c++) {
+          const isGiven = activePuzzle?.[r]?.[c] > 0;
+          if (!isGiven && mergedConf[r][c] < lowConfThreshold) {
+            firstUncertain = { r, c };
+          }
+        }
+      }
+      setSelectedCell(firstUncertain);
 
       const matchedQ =
         questions.find((q) => q.questionId === (result.detectedQuestionId || questionId)) ||
@@ -507,6 +526,10 @@ export default function ScanAnswerSheetsPage({ presetScanTarget = null }) {
   );
 
   const handleCellChange = (r, c, val) => {
+    const prevVal = recognizedGrid[r][c];
+    if (prevVal !== val) {
+      setCorrectionHistory((prev) => [...prev, { row: r, col: c, from: prevVal, to: val }]);
+    }
     manualValuesRef.current[r][c] = val;
     setRecognizedGrid((prev) =>
       prev.map((row, ri) => (ri === r ? row.map((v, ci) => (ci === c ? val : v)) : row))
@@ -584,6 +607,7 @@ export default function ScanAnswerSheetsPage({ presetScanTarget = null }) {
 
       const evalRes = await api.post(`/evaluations/evaluate/${submission._id}`, {
         forceFinalize: gridVerified,
+        allowReevaluate: Boolean(evaluationResult),
       });
 
       setEvaluationResult(evalRes.evaluation);
@@ -1390,12 +1414,85 @@ export default function ScanAnswerSheetsPage({ presetScanTarget = null }) {
               lowConfidenceThreshold={lowConfThreshold}
               cellStatusGrid={cellStatusGrid}
               editable={true}
+              selectedCell={selectedCell}
+              onSelectCell={(r, c) => setSelectedCell({ r, c })}
               onChangeCell={handleCellChange}
             />
             <p className="mt-2 text-[11px] text-slate-500 dark:text-slate-400">
-              Click any non-clue cell to manually correct digits (1–9).
+              Click any non-clue cell to inspect its cropped image and manually correct digits (1–9 or Blank).
+              {correctionHistory.length > 0 && (
+                <span className="ml-2 font-semibold text-blue-600 dark:text-cyan-400">
+                  ({correctionHistory.length} manual correction{correctionHistory.length === 1 ? '' : 's'})
+                </span>
+              )}
             </p>
           </div>
+
+          {selectedCell && (
+            <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/70 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                {cellCropsGrid?.[selectedCell.r]?.[selectedCell.c] ? (
+                  <img
+                    src={cellCropsGrid[selectedCell.r][selectedCell.c]}
+                    alt={`Cell R${selectedCell.r + 1}C${selectedCell.c + 1}`}
+                    className="w-12 h-12 rounded-lg border border-slate-300 dark:border-slate-600 bg-white object-contain"
+                  />
+                ) : (
+                  <div className="w-12 h-12 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 flex items-center justify-center text-[10px] text-slate-400">
+                    No crop
+                  </div>
+                )}
+                <div className="text-xs">
+                  <div className="font-bold text-slate-800 dark:text-slate-100">
+                    Cell Row {selectedCell.r + 1}, Col {selectedCell.c + 1}
+                  </div>
+                  <div className="text-slate-500 dark:text-slate-400 mt-0.5">
+                    Recognized:{' '}
+                    <strong className="text-slate-900 dark:text-white">
+                      {recognizedGrid[selectedCell.r][selectedCell.c] || 'Blank'}
+                    </strong>{' '}
+                    • Confidence:{' '}
+                    <strong
+                      className={
+                        confidenceGrid[selectedCell.r][selectedCell.c] < lowConfThreshold
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : 'text-emerald-600 dark:text-emerald-400'
+                      }
+                    >
+                      {confidenceGrid[selectedCell.r][selectedCell.c]}%
+                    </strong>
+                  </div>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-1">
+                {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    onClick={() => handleCellChange(selectedCell.r, selectedCell.c, d)}
+                    className={`w-7 h-7 rounded-lg text-xs font-bold border transition-colors ${
+                      recognizedGrid[selectedCell.r][selectedCell.c] === d
+                        ? 'bg-blue-600 text-white border-blue-600'
+                        : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-blue-50 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    {d}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => handleCellChange(selectedCell.r, selectedCell.c, 0)}
+                  className={`px-2 h-7 rounded-lg text-[11px] font-semibold border ${
+                    recognizedGrid[selectedCell.r][selectedCell.c] === 0
+                      ? 'bg-slate-700 text-white border-slate-700'
+                      : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                  }`}
+                >
+                  Blank
+                </button>
+              </div>
+            </div>
+          )}
 
           <button
             onClick={handleSaveAndEvaluate}

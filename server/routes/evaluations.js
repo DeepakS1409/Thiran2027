@@ -8,9 +8,21 @@ const router = express.Router();
 // Evaluate a submission against the private answer key
 router.post('/evaluate/:submissionId', requireAuth, async (req, res) => {
   try {
-    const { forceFinalize } = req.body || {};
+    const { forceFinalize, allowReevaluate } = req.body || {};
     const submission = await dal.submissions.findOne({ _id: req.params.submissionId });
     if (!submission) return res.status(404).json({ error: 'Submission not found.' });
+
+    const existingEval = await dal.evaluations.findOne({ submissionId: submission._id });
+    if (
+      existingEval &&
+      (existingEval.status === 'Finalized' || existingEval.status === 'Approved') &&
+      !allowReevaluate
+    ) {
+      return res.status(409).json({
+        error: `Evaluation for ${submission.questionId} is already ${existingEval.status}. Confirm manual correction re-evaluation to update it.`,
+        alreadyFinalized: true,
+      });
+    }
 
     // Never automatically finalize an evaluation when handwriting recognition confidence is low
     if (submission.lowConfidenceCells && submission.lowConfidenceCells.length > 0 && !forceFinalize) {

@@ -116,12 +116,6 @@ export function prepareCellTensor28x28(rectifiedGridCanvas, x0, y0, x1, y1) {
   }
 
   const clean = new Uint8Array(sw * sh);
-  let darkCount = 0;
-  let minX = sw;
-  let minY = sh;
-  let maxX = -1;
-  let maxY = -1;
-
   for (let y = 1; y < sh - 1; y++) {
     for (let x = 1; x < sw - 1; x++) {
       const idx = y * sw + x;
@@ -135,12 +129,72 @@ export function prepareCellTensor28x28(rectifiedGridCanvas, x0, y0, x1, y1) {
       }
       if (neighbors >= 2) {
         clean[idx] = 1;
-        darkCount++;
-        if (x < minX) minX = x;
-        if (x > maxX) maxX = x;
-        if (y < minY) minY = y;
-        if (y > maxY) maxY = y;
       }
+    }
+  }
+
+  // Suppress thin grid-line remnants touching the outer 2px border of the cell crop
+  const visited = new Uint8Array(sw * sh);
+  const stack = [];
+  for (let y = 1; y < sh - 1; y++) {
+    for (let x = 1; x < sw - 1; x++) {
+      const idx = y * sw + x;
+      if (!clean[idx] || visited[idx]) continue;
+      const onBorder = x <= 2 || x >= sw - 3 || y <= 2 || y >= sh - 3;
+      if (!onBorder) continue;
+
+      const comp = [];
+      let cMinX = x;
+      let cMaxX = x;
+      let cMinY = y;
+      let cMaxY = y;
+      stack.push(idx);
+      visited[idx] = 1;
+      while (stack.length > 0) {
+        const cur = stack.pop();
+        comp.push(cur);
+        const cx = cur % sw;
+        const cy = Math.floor(cur / sw);
+        if (cx < cMinX) cMinX = cx;
+        if (cx > cMaxX) cMaxX = cx;
+        if (cy < cMinY) cMinY = cy;
+        if (cy > cMaxY) cMaxY = cy;
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const nx = cx + dx;
+            const ny = cy + dy;
+            if (nx < 0 || nx >= sw || ny < 0 || ny >= sh) continue;
+            const nIdx = ny * sw + nx;
+            if (clean[nIdx] && !visited[nIdx]) {
+              visited[nIdx] = 1;
+              stack.push(nIdx);
+            }
+          }
+        }
+      }
+      const cw = cMaxX - cMinX + 1;
+      const ch = cMaxY - cMinY + 1;
+      const isHorizontalLine = cw > sw * 0.65 && ch <= 4;
+      const isVerticalLine = ch > sh * 0.65 && cw <= 4;
+      if (isHorizontalLine || isVerticalLine) {
+        for (const p of comp) clean[p] = 0;
+      }
+    }
+  }
+
+  let darkCount = 0;
+  let minX = sw;
+  let minY = sh;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 1; y < sh - 1; y++) {
+    for (let x = 1; x < sw - 1; x++) {
+      if (!clean[y * sw + x]) continue;
+      darkCount++;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
     }
   }
 
@@ -151,7 +205,7 @@ export function prepareCellTensor28x28(rectifiedGridCanvas, x0, y0, x1, y1) {
 
   const boxW = maxX - minX + 1;
   const boxH = maxY - minY + 1;
-  if (inkRatio >= 0.70 || (boxW < 4 && boxH < 6)) {
+  if (inkRatio >= 0.48 || (boxW < 4 && boxH < 6)) {
     return { status: 'uncertain', inkRatio, tensor: null };
   }
 
@@ -250,17 +304,27 @@ export async function classifyDigitCNN(tensorData, modelBytes = null) {
 
   let bestDigit = 1;
   let bestProb = 0;
+  let secondBestProb = 0;
   for (let d = 1; d <= 9; d++) {
     probs[d] /= sumExp;
     if (probs[d] > bestProb) {
+      secondBestProb = bestProb;
       bestProb = probs[d];
       bestDigit = d;
+    } else if (probs[d] > secondBestProb) {
+      secondBestProb = probs[d];
     }
+  }
+
+  let confidence = Math.round(bestProb * 100);
+  const margin = bestProb - secondBestProb;
+  if (logits[0] > logits[bestDigit] || margin < 0.18) {
+    confidence = Math.min(confidence, 62);
   }
 
   return {
     digit: bestDigit,
-    confidence: Math.round(bestProb * 100),
+    confidence,
     probs,
   };
 }

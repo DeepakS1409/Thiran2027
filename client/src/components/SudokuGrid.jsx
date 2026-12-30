@@ -18,6 +18,8 @@ export default function SudokuGrid({
   cellStatusGrid,
   editable = false,
   onChangeCell,
+  selectedCell = null,
+  onSelectCell,
   compact = false,
 }) {
   const grid = values || puzzle;
@@ -70,15 +72,19 @@ export default function SudokuGrid({
               bgClass = 'bg-slate-200/70 dark:bg-slate-800/60 text-slate-400 dark:text-slate-500';
             }
 
+            const isSelected = selectedCell && selectedCell.r === r && selectedCell.c === c;
             return (
               <div
                 key={`${r}-${c}`}
+                onClick={() => !isGiven && onSelectCell?.(r, c)}
                 title={
                   isLowConf
                     ? `Row ${r + 1}, Col ${c + 1} — Low OCR Confidence (${conf}%)`
                     : `Row ${r + 1}, Col ${c + 1}`
                 }
-                className={`${sizeClass} flex items-center justify-center ${borderRight} ${borderBottom} ${bgClass} transition-colors`}
+                className={`${sizeClass} flex items-center justify-center ${borderRight} ${borderBottom} ${bgClass} ${
+                  isSelected ? 'ring-2 ring-inset ring-blue-600 dark:ring-cyan-400' : ''
+                } transition-colors`}
               >
                 {editable && !isGiven ? (
                   <input
@@ -86,6 +92,7 @@ export default function SudokuGrid({
                     inputMode="numeric"
                     maxLength={1}
                     value={val === 0 ? '' : String(val)}
+                    onFocus={() => onSelectCell?.(r, c)}
                     onChange={(e) => {
                       const raw = e.target.value.replace(/[^1-9]/g, '');
                       const num = raw === '' ? 0 : parseInt(raw, 10);

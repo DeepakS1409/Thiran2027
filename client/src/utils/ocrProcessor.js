@@ -1206,13 +1206,34 @@ export async function analyzeAnswerSheet({
     // REGION B: 9x9 Sudoku digits (81 cells) via in-browser ONNX handwritten digit CNN (offline, zero API calls)
     const recognizedGrid = Array.from({ length: 9 }, () => Array(9).fill(0));
     const confidenceGrid = Array.from({ length: 9 }, () => Array(9).fill(100));
+    const cellCropsGrid = Array.from({ length: 9 }, () => Array(9).fill(''));
     let regionBEngine = 'onnx-digit-cnn';
     let useTesseractFallback = false;
+
+    const captureCellCrop = (r, c) => {
+      try {
+        const x0 = Math.max(0, Math.round(vLines[c]));
+        const y0 = Math.max(0, Math.round(hLines[r]));
+        const x1 = Math.min(rectifiedGridCanvas.width, Math.round(vLines[c + 1]));
+        const y1 = Math.min(rectifiedGridCanvas.height, Math.round(hLines[r + 1]));
+        const cw = Math.max(8, x1 - x0);
+        const ch = Math.max(8, y1 - y0);
+        const thumb = document.createElement('canvas');
+        thumb.width = 40;
+        thumb.height = 40;
+        const tctx = thumb.getContext('2d');
+        tctx.drawImage(rectifiedGridCanvas, x0, y0, cw, ch, 0, 0, 40, 40);
+        cellCropsGrid[r][c] = thumb.toDataURL('image/png');
+      } catch {
+        cellCropsGrid[r][c] = '';
+      }
+    };
 
     try {
       for (let r = 0; r < 9; r++) {
         onProgress(`Region B (Digit CNN): Recognizing row ${r + 1} of 9...`);
         for (let c = 0; c < 9; c++) {
+          captureCellCrop(r, c);
           if (givenPuzzle && givenPuzzle[r]?.[c] > 0) {
             recognizedGrid[r][c] = givenPuzzle[r][c];
             confidenceGrid[r][c] = 100;
@@ -1353,6 +1374,7 @@ export async function analyzeAnswerSheet({
       headerText,
       recognizedGrid,
       confidenceGrid,
+      cellCropsGrid,
       scanValidation,
       regionAEngine,
       regionAModel,

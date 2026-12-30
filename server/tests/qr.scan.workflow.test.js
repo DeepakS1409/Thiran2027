@@ -70,6 +70,7 @@ async function run() {
   const origSubCreate = dal.submissions.create;
   const origSubUpdate = dal.submissions.findOneAndUpdate;
   const origEvalFindOne = dal.evaluations.findOne;
+  const origEvalFindOneAndUpdate = dal.evaluations.findOneAndUpdate;
   const origEvalCreate = dal.evaluations.create;
   const origSettingsFindOne = dal.settings.findOne;
   const origAuditCreate = dal.auditLogs.create;
@@ -177,6 +178,20 @@ async function run() {
   dal.evaluations.findOne = async (q = {}) =>
     mockEvaluations.find((e) => (q.submissionId && e.submissionId === q.submissionId)) || null;
 
+  dal.evaluations.findOneAndUpdate = async (q = {}, update = {}, opts = {}) => {
+    const idx = mockEvaluations.findIndex((e) => q.submissionId && e.submissionId === q.submissionId);
+    if (idx !== -1) {
+      mockEvaluations[idx] = { ...mockEvaluations[idx], ...(update.$set || {}) };
+      return mockEvaluations[idx];
+    }
+    if (opts.upsert) {
+      const created = { ...(update.$set || {}), _id: `eval-${mockEvaluations.length + 1}` };
+      mockEvaluations.push(created);
+      return created;
+    }
+    return null;
+  };
+
   dal.evaluations.create = async (doc) => {
     const created = { ...doc, _id: `eval-${mockEvaluations.length + 1}`, evaluatedAt: new Date().toISOString() };
     mockEvaluations.push(created);
@@ -257,6 +272,49 @@ async function run() {
       assert.strictEqual(evalRes.body.evaluation.score, 81);
       assert.strictEqual(evalRes.body.evaluation.maxScore, 81);
 
+      // Finalized evaluation cannot be accidentally overwritten without allowReevaluate
+      const overwriteBlocked = await reqJson(
+        baseUrl,
+        'POST',
+        `/api/evaluations/evaluate/${subRes.body.submission._id}`,
+        { forceFinalize: true },
+        token
+      );
+      assert.strictEqual(overwriteBlocked.status, 409);
+
+      // Manual correction + re-evaluation updates score and records correctionHistory
+      const editedGrid = solved.map((row) => [...row]);
+      // Change one non-clue cell to 0 (blank)
+      let editedCell = null;
+      for (let r = 0; r < 9 && !editedCell; r++) {
+        for (let c = 0; c < 9 && !editedCell; c++) {
+          if (puzzle[r][c] === 0) {
+            editedGrid[r][c] = 0;
+            editedCell = { r, c };
+          }
+        }
+      }
+      const corrRes = await reqJson(
+        baseUrl,
+        'PUT',
+        `/api/submissions/${subRes.body.submission._id}/correct`,
+        { recognizedGrid: editedGrid, verify: true },
+        token
+      );
+      assert.strictEqual(corrRes.status, 200);
+      assert.strictEqual(corrRes.body.changes.length, 1);
+      assert.strictEqual(corrRes.body.submission.correctionHistory.length, 1);
+
+      const reEvalRes = await reqJson(
+        baseUrl,
+        'POST',
+        `/api/evaluations/evaluate/${subRes.body.submission._id}`,
+        { forceFinalize: true, allowReevaluate: true },
+        token
+      );
+      assert.strictEqual(reEvalRes.status, 200);
+      assert.strictEqual(reEvalRes.body.evaluation.score, 80);
+
       // Duplicate scan detection on QR lookup + duplicate submission block
       const dupQr = await reqJson(baseUrl, 'GET', `/api/distributions/by-question/${qId}?requireAssigned=true`, null, token);
       assert.strictEqual(dupQr.status, 200);
@@ -307,6 +365,7 @@ async function run() {
     dal.submissions.create = origSubCreate;
     dal.submissions.findOneAndUpdate = origSubUpdate;
     dal.evaluations.findOne = origEvalFindOne;
+    dal.evaluations.findOneAndUpdate = origEvalFindOneAndUpdate;
     dal.evaluations.create = origEvalCreate;
     dal.settings.findOne = origSettingsFindOne;
     dal.auditLogs.create = origAuditCreate;

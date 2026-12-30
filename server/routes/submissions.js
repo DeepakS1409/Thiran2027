@@ -312,12 +312,17 @@ router.put('/:id/correct', requireAuth, async (req, res) => {
       }
     }
 
+    const prevHistory = Array.isArray(existing.correctionHistory) ? existing.correctionHistory : [];
+    const stamp = new Date().toISOString();
+    const newEntries = changes.map((ch) => ({ ...ch, by: req.admin.email, at: stamp }));
+
     const updated = await dal.submissions.findOneAndUpdate(
       { _id: req.params.id },
       {
         $set: {
           recognizedGrid,
           lowConfidenceCells: [],
+          correctionHistory: [...prevHistory, ...newEntries],
           status: verify === false ? existing.status : 'verified',
           ...(completionTimeSeconds !== undefined ? { completionTimeSeconds } : {}),
           ...(timeReliablyCaptured !== undefined ? { timeReliablyCaptured } : {}),
