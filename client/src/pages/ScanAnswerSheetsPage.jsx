@@ -19,6 +19,7 @@ import { useToast } from '../context/ToastContext';
 import { preprocessSheetImage, analyzeAnswerSheet } from '../utils/ocrProcessor';
 import { assessImageQuality } from '../utils/cvProcessor';
 import SudokuGrid from '../components/SudokuGrid';
+import QrScannerModal from '../components/QrScannerModal';
 
 const EMPTY_GRID = Array.from({ length: 9 }, () => Array(9).fill(0));
 const FULL_CONF = Array.from({ length: 9 }, () => Array(9).fill(100));
@@ -74,6 +75,9 @@ export default function ScanAnswerSheetsPage({ presetScanTarget = null }) {
   const [college, setCollege] = useState('Sri Eshwar College of Engineering');
   const [department, setDepartment] = useState('CSE');
   const [mobileNumber, setMobileNumber] = useState('');
+  const [assignmentLocked, setAssignmentLocked] = useState(false);
+  const [assignQrOpen, setAssignQrOpen] = useState(false);
+  const [assignQrError, setAssignQrError] = useState('');
   const [completionTimeSeconds, setCompletionTimeSeconds] = useState('');
   const [timeReliablyCaptured, setTimeReliablyCaptured] = useState(false);
   const [allowDuplicateOverride, setAllowDuplicateOverride] = useState(false);
@@ -167,6 +171,7 @@ export default function ScanAnswerSheetsPage({ presetScanTarget = null }) {
     if (presetScanTarget.college) setCollege(presetScanTarget.college);
     if (presetScanTarget.department) setDepartment(presetScanTarget.department);
     if (presetScanTarget.mobileNumber !== undefined) setMobileNumber(presetScanTarget.mobileNumber || '');
+    if (presetScanTarget.skipRegionAOcr) setAssignmentLocked(true);
   }, [presetScanTarget]);
 
   useEffect(() => {
@@ -405,7 +410,10 @@ export default function ScanAnswerSheetsPage({ presetScanTarget = null }) {
         return;
       }
 
-      const skipRegionAOcr = Boolean(presetScanTarget?.skipRegionAOcr) || /^THIRAN-R3-/i.test(questionId);
+      const skipRegionAOcr =
+        assignmentLocked ||
+        Boolean(presetScanTarget?.skipRegionAOcr) ||
+        /^THIRAN-R3-/i.test(questionId);
       const result = await analyzeAnswerSheet({
         processedCanvas: pre.canvas,
         rectifiedGridCanvas: pre.rectifiedGridCanvas,
@@ -654,6 +662,16 @@ export default function ScanAnswerSheetsPage({ presetScanTarget = null }) {
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setAssignQrError('');
+                  setAssignQrOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-semibold"
+              >
+                <QrCode className="w-3.5 h-3.5" /> Scan Assigned QR
+              </button>
               {!cameraActive ? (
                 <button
                   onClick={() => startCamera()}
@@ -1443,6 +1461,39 @@ export default function ScanAnswerSheetsPage({ presetScanTarget = null }) {
           </div>
         </div>
       )}
+
+      <QrScannerModal
+        open={assignQrOpen}
+        onClose={() => {
+          setAssignQrOpen(false);
+          setAssignQrError('');
+        }}
+        errorMessage={assignQrError}
+        onDetected={async (qId) => {
+          if (!qId) {
+            setAssignQrError('Invalid THIRAN QR code.');
+            return;
+          }
+          try {
+            const res = await api.get(`/distributions/by-question/${encodeURIComponent(qId)}`);
+            if (!res.assignment || !res.participant) {
+              setAssignQrError(`Paper ${qId} has no saved participant assignment. Assign it first.`);
+              return;
+            }
+            setQuestionId(qId);
+            setRegisterNumber(res.participant.registerNumber);
+            setParticipantName(res.participant.name);
+            setCollege(res.participant.college || '');
+            setDepartment(res.participant.department || '');
+            setMobileNumber(res.participant.mobileNumber || res.participant.phone || '');
+            setAssignmentLocked(true);
+            setAssignQrOpen(false);
+            toast.success(`Loaded assigned participant ${res.participant.name} (${qId}). Region A OCR skipped.`);
+          } catch (err) {
+            setAssignQrError(err.message);
+          }
+        }}
+      />
     </div>
   );
 }

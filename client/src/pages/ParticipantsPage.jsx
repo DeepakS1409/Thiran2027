@@ -14,6 +14,7 @@ import * as XLSX from 'xlsx';
 import { api } from '../utils/api';
 import { useToast } from '../context/ToastContext';
 import ConfirmDialog from '../components/ConfirmDialog';
+import QrScannerModal from '../components/QrScannerModal';
 
 export default function ParticipantsPage({ onOpenQrScanner }) {
   const toast = useToast();
@@ -43,7 +44,10 @@ export default function ParticipantsPage({ onOpenQrScanner }) {
     email: '',
     phone: '',
     mobileNumber: '',
+    round1PaperNumber: '',
   });
+  const [regQrOpen, setRegQrOpen] = useState(false);
+  const [regQrError, setRegQrError] = useState('');
 
   const loadParticipants = useCallback(async () => {
     setLoading(true);
@@ -75,9 +79,19 @@ export default function ParticipantsPage({ onOpenQrScanner }) {
 
   const handleCreate = async (e) => {
     e.preventDefault();
+    if (!/^[6-9]\d{9}$/.test(String(form.mobileNumber || '').trim())) {
+      toast.error('Please enter a valid 10-digit Indian mobile number.');
+      return;
+    }
+    if (!String(form.round1PaperNumber || '').trim()) {
+      toast.error('Round 1 Question Paper Number is required.');
+      return;
+    }
     try {
-      await api.post('/participants', form);
-      toast.success(`Registered ${form.name} (${form.registerNumber})`);
+      const res = await api.post('/participants', form);
+      toast.success(
+        `Registered ${form.name} (${form.registerNumber})${res.assignment ? ` • Paper: ${res.assignment.questionId}` : ''}`
+      );
       setModalOpen(false);
       setForm({
         name: '',
@@ -89,6 +103,7 @@ export default function ParticipantsPage({ onOpenQrScanner }) {
         email: '',
         phone: '',
         mobileNumber: '',
+        round1PaperNumber: '',
       });
       loadParticipants();
     } catch (err) {
@@ -519,14 +534,39 @@ export default function ParticipantsPage({ onOpenQrScanner }) {
                 </select>
               </div>
               <input
+                required
                 type="tel"
                 inputMode="numeric"
                 maxLength={10}
-                placeholder="Mobile Number (10-digit Indian, optional)"
+                placeholder="Participant's Own Mobile Number * (10-digit Indian)"
                 value={form.mobileNumber}
                 onChange={(e) => setForm({ ...form, mobileNumber: e.target.value.replace(/\D/g, '').slice(0, 10) })}
                 className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-mono-code"
               />
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                  Round 1 Question Paper Number / ID *
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    required
+                    placeholder="Paper # (e.g. 1, 2, 200) or THIRAN-R1-001"
+                    value={form.round1PaperNumber}
+                    onChange={(e) => setForm({ ...form, round1PaperNumber: e.target.value.toUpperCase() })}
+                    className="flex-1 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-mono-code"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRegQrError('');
+                      setRegQrOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-semibold shrink-0"
+                  >
+                    <QrCode className="w-4 h-4" /> Scan QR
+                  </button>
+                </div>
+              </div>
               <button
                 type="submit"
                 className="w-full mt-2 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold"
@@ -559,6 +599,28 @@ export default function ParticipantsPage({ onOpenQrScanner }) {
         variant="primary"
         onConfirm={handleConfirmRound2}
         onCancel={() => setRound2Preview(null)}
+      />
+
+      <QrScannerModal
+        open={regQrOpen}
+        onClose={() => {
+          setRegQrOpen(false);
+          setRegQrError('');
+        }}
+        errorMessage={regQrError}
+        onDetected={(qId) => {
+          if (!qId) {
+            setRegQrError('Invalid THIRAN QR code.');
+            return;
+          }
+          if (!/^THIRAN-R1-\d{3}$/.test(qId)) {
+            setRegQrError(`Wrong round: ${qId} is not a Round 1 question paper.`);
+            return;
+          }
+          setForm((prev) => ({ ...prev, round1PaperNumber: qId }));
+          setRegQrOpen(false);
+          toast.success(`Selected Round 1 paper ${qId}`);
+        }}
       />
     </div>
   );

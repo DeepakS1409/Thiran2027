@@ -4,7 +4,7 @@ import { fetchProtectedImageUrl } from '../utils/api';
 import SudokuGrid from '../components/SudokuGrid';
 
 function RoundSubmissionCard({ roundData }) {
-  const { round, questionId, submission, evaluation, question } = roundData;
+  const { round, questionId, paperNumber, assignment, submission, evaluation, question } = roundData;
   const [scanUrl, setScanUrl] = useState('');
 
   useEffect(() => {
@@ -42,8 +42,14 @@ function RoundSubmissionCard({ roundData }) {
             Round {round}
           </span>
           <span className="font-mono-code text-xs font-semibold text-slate-600 dark:text-slate-300">
-            Question ID: {questionId}
+            Question ID: {questionId} {paperNumber ? `(Paper #${paperNumber})` : ''}
           </span>
+          {assignment && (
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+              Assigned {new Date(assignment.assignedAt).toLocaleString()}
+              {assignment.assignedBy ? ` by ${assignment.assignedBy}` : ''}
+            </span>
+          )}
           <span
             className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
               evaluation?.approvedForPublish

@@ -2,6 +2,7 @@ const express = require('express');
 const dal = require('../services/dal');
 const { requireAuth } = require('../middleware/auth');
 const { selectWithCutoffTie } = require('../utils/selectionEngine');
+const { resolveQuestionIdInput, extractPaperNumber } = require('../utils/questionId');
 
 const router = express.Router();
 
@@ -177,9 +178,14 @@ router.get('/by-question/:questionId', requireAuth, async (req, res) => {
     for (const s of allSubs) {
       if (!roundsMap.has(s.round)) {
         const q = await dal.questions.findOne({ questionId: s.questionId });
+        const asg = allAssigns.find((a) => a.round === s.round && a.questionId === s.questionId) ||
+          allAssigns.find((a) => a.round === s.round) ||
+          null;
         roundsMap.set(s.round, {
           round: s.round,
           questionId: s.questionId,
+          paperNumber: extractPaperNumber(s.questionId),
+          assignment: asg,
           submission: s,
           evaluation: evalBySubId.get(String(s._id)) || null,
           question: q || null,
@@ -193,6 +199,8 @@ router.get('/by-question/:questionId', requireAuth, async (req, res) => {
         roundsMap.set(a.round, {
           round: a.round,
           questionId: a.questionId,
+          paperNumber: extractPaperNumber(a.questionId),
+          assignment: a,
           submission: null,
           evaluation: null,
           question: q || null,
@@ -235,7 +243,8 @@ router.get('/', requireAuth, async (req, res) => {
           p.name.toLowerCase().includes(s) ||
           p.registerNumber.toLowerCase().includes(s) ||
           p.college.toLowerCase().includes(s) ||
-          p.department.toLowerCase().includes(s)
+          p.department.toLowerCase().includes(s) ||
+          (p.mobileNumber || p.phone || '').toLowerCase().includes(s)
       );
     }
     return res.json({ participants: list });
@@ -246,7 +255,19 @@ router.get('/', requireAuth, async (req, res) => {
 
 router.post('/', requireAuth, async (req, res) => {
   try {
-    const { name, registerNumber, college, department, roundAssigned, qualifiedForRound2, email, phone, mobileNumber } = req.body || {};
+    const {
+      name,
+      registerNumber,
+      college,
+      department,
+      roundAssigned,
+      qualifiedForRound2,
+      email,
+      phone,
+      mobileNumber,
+      round1QuestionId,
+      round1PaperNumber,
+    } = req.body || {};
     if (!name || !registerNumber || !college || !department) {
       return res.status(400).json({ error: 'Name, Register Number, College, and Department are required.' });
     }
@@ -259,6 +280,29 @@ router.post('/', requireAuth, async (req, res) => {
     const normMobile = normalizeIndianMobile(mobileNumber ?? phone ?? '');
     if (normMobile && !INDIAN_MOBILE_PATTERN.test(normMobile)) {
       return res.status(400).json({ error: 'Mobile Number must be a valid 10-digit Indian mobile number (starting with 6–9).' });
+    }
+
+    const paperInput = round1QuestionId || round1PaperNumber;
+    let resolvedR1QuestionId = '';
+    if (paperInput !== undefined && String(paperInput).trim() !== '') {
+      const resolved = resolveQuestionIdInput(1, paperInput);
+      if (!resolved.ok) {
+        return res.status(400).json({ error: resolved.error });
+      }
+      const qDoc = await dal.questions.findOne({ questionId: resolved.questionId, round: 1 });
+      if (!qDoc) {
+        return res.status(404).json({ error: `Round 1 question ${resolved.questionId} not found in Question Bank.` });
+      }
+      const existingPaperAssign = await dal.paperAssignments.findOne({
+        questionId: resolved.questionId,
+        round: 1,
+      });
+      if (existingPaperAssign) {
+        return res.status(409).json({
+          error: `Round 1 paper ${resolved.questionId} is already assigned to ${existingPaperAssign.participantName} (${existingPaperAssign.registerNumber}).`,
+        });
+      }
+      resolvedR1QuestionId = resolved.questionId;
     }
 
     const existing = await dal.participants.findOne({ registerNumber: reg });
@@ -278,7 +322,25 @@ router.post('/', requireAuth, async (req, res) => {
       mobileNumber: normMobile,
     });
 
-    return res.status(201).json({ participant: created });
+    let assignment = null;
+    if (resolvedR1QuestionId) {
+      assignment = await dal.paperAssignments.create({
+        participantId: created._id,
+        registerNumber: created.registerNumber,
+        participantName: created.name,
+        college: created.college,
+        department: created.department,
+        round: 1,
+        questionId: resolvedR1QuestionId,
+        printed: false,
+        distributed: true,
+        present: true,
+        assignedBy: req.admin.email,
+        assignedAt: new Date().toISOString(),
+      });
+    }
+
+    return res.status(201).json({ participant: created, assignment });
   } catch (err) {
     return res.status(500).json({ error: err.message });
   }

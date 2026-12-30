@@ -1,8 +1,39 @@
 const express = require('express');
 const dal = require('../services/dal');
 const { requireAuth } = require('../middleware/auth');
+const { resolveQuestionIdInput } = require('../utils/questionId');
 
 const router = express.Router();
+
+// Lookup assigned participant & question by scanned QR Question ID
+router.get('/by-question/:questionId', requireAuth, async (req, res) => {
+  try {
+    const qId = String(req.params.questionId || '').trim().toUpperCase();
+    if (!/^THIRAN-R[123]-\d{3}$/.test(qId)) {
+      return res.status(400).json({ error: `Invalid Question ID "${qId}".` });
+    }
+    const question = await dal.questions.findOne({ questionId: qId });
+    if (!question) {
+      return res.status(404).json({ error: `Question ${qId} not found in Question Bank.` });
+    }
+    const assignment = await dal.paperAssignments.findOne({ questionId: qId });
+    let participant = null;
+    if (assignment) {
+      participant =
+        (await dal.participants.findOne({ registerNumber: assignment.registerNumber })) ||
+        (await dal.participants.findOne({ _id: assignment.participantId }));
+    }
+    return res.json({
+      question,
+      assignment: assignment || null,
+      participant: participant
+        ? { ...participant, mobileNumber: participant.mobileNumber || participant.phone || '' }
+        : null,
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
 
 // List paper assignments
 router.get('/', requireAuth, async (req, res) => {
@@ -31,7 +62,7 @@ router.get('/', requireAuth, async (req, res) => {
 router.post('/assign', requireAuth, async (req, res) => {
   try {
     const round = Number(req.body?.round);
-    const { participantId, questionId } = req.body || {};
+    const { participantId, questionId, paperNumber } = req.body || {};
 
     if (round !== 1 && round !== 2 && round !== 3) {
       return res.status(400).json({ error: 'Round must be 1, 2, or 3.' });
@@ -39,12 +70,22 @@ router.post('/assign', requireAuth, async (req, res) => {
 
     const existingAssignments = await dal.paperAssignments.find({ round });
     const assignedParticipantIds = new Set(existingAssignments.map((a) => a.participantId));
+    const assignedQuestionIds = new Set(existingAssignments.map((a) => a.questionId));
 
-    // Manual single assignment
-    if (participantId && questionId) {
+    // Manual / QR single assignment
+    if (participantId && (questionId || paperNumber)) {
       if (assignedParticipantIds.has(participantId)) {
         return res.status(409).json({
           error: `Participant is already assigned a paper for Round ${round}. Duplicate assignment blocked.`,
+        });
+      }
+      const resolved = resolveQuestionIdInput(round, questionId || paperNumber);
+      if (!resolved.ok) {
+        return res.status(400).json({ error: resolved.error });
+      }
+      if (assignedQuestionIds.has(resolved.questionId)) {
+        return res.status(409).json({
+          error: `Question paper ${resolved.questionId} is already assigned to another participant in Round ${round}.`,
         });
       }
       const participant = await dal.participants.findOne({ _id: participantId });
@@ -59,8 +100,8 @@ router.post('/assign', requireAuth, async (req, res) => {
           error: `${participant.name} (${participant.registerNumber}) is not qualified for Round 3 tie resolution.`,
         });
       }
-      const question = await dal.questions.findOne({ questionId, round });
-      if (!question) return res.status(404).json({ error: `Question ${questionId} not found in Round ${round}.` });
+      const question = await dal.questions.findOne({ questionId: resolved.questionId, round });
+      if (!question) return res.status(404).json({ error: `Question ${resolved.questionId} not found in Round ${round}.` });
 
       const created = await dal.paperAssignments.create({
         participantId: participant._id,
