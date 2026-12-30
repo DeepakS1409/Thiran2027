@@ -472,12 +472,32 @@ export function sanitizeAndValidateFieldValue(
   return { value: cleaned, confidence, empty: false, needsReview: false };
 }
 
-export function computeA4Transform({ width, height, paperDetected, gridBox }) {
+export function computeA4Transform({ width, height, paperDetected, gridBox, gridCorners = null }) {
   if (paperDetected) {
     return {
       mmToX: (mm) => (mm / 210) * width,
       mmToY: (mm) => (mm / 297) * height,
+      mmToPoint: (mmX, mmY) => ({ x: (mmX / 210) * width, y: (mmY / 297) * height }),
     };
+  }
+  if (Array.isArray(gridCorners) && gridCorners.length === 4) {
+    const tlx = gridCorners[0].x * width;
+    const tly = gridCorners[0].y * height;
+    const ux = (gridCorners[1].x * width - tlx) / 144;
+    const uy = (gridCorners[1].y * height - tly) / 144;
+    const vx = (gridCorners[3].x * width - tlx) / 144;
+    const vy = (gridCorners[3].y * height - tly) / 144;
+    if (Math.hypot(ux, uy) > 0.2 && Math.hypot(vx, vy) > 0.2) {
+      const mmToPoint = (mmX, mmY) => ({
+        x: tlx + (mmX - 33) * ux + (mmY - 89) * vx,
+        y: tly + (mmX - 33) * uy + (mmY - 89) * vy,
+      });
+      return {
+        mmToX: (mm) => mmToPoint(mm, 89).x,
+        mmToY: (mm) => mmToPoint(33, mm).y,
+        mmToPoint,
+      };
+    }
   }
   if (gridBox && gridBox.w > 0.05 && gridBox.h > 0.05) {
     // Sudoku grid on A4 template: x=33..177mm (144mm), y=89..233mm (144mm)
@@ -488,9 +508,30 @@ export function computeA4Transform({ width, height, paperDetected, gridBox }) {
     return {
       mmToX: (mm) => originX + mm * scaleX,
       mmToY: (mm) => originY + mm * scaleY,
+      mmToPoint: (mmX, mmY) => ({ x: originX + mmX * scaleX, y: originY + mmY * scaleY }),
     };
   }
   return null;
+}
+
+function getBoxPixelRect(processedCanvas, boxMm, transform) {
+  if (typeof transform?.mmToPoint === 'function') {
+    const p00 = transform.mmToPoint(boxMm.x0, boxMm.y0);
+    const p10 = transform.mmToPoint(boxMm.x1, boxMm.y0);
+    const p11 = transform.mmToPoint(boxMm.x1, boxMm.y1);
+    const p01 = transform.mmToPoint(boxMm.x0, boxMm.y1);
+    const x0 = Math.max(0, Math.round(Math.min(p00.x, p10.x, p11.x, p01.x)));
+    const y0 = Math.max(0, Math.round(Math.min(p00.y, p10.y, p11.y, p01.y)));
+    const x1 = Math.min(processedCanvas.width, Math.round(Math.max(p00.x, p10.x, p11.x, p01.x)));
+    const y1 = Math.min(processedCanvas.height, Math.round(Math.max(p00.y, p10.y, p11.y, p01.y)));
+    return { x0, y0, x1, y1 };
+  }
+  return {
+    x0: Math.max(0, Math.round(transform.mmToX(boxMm.x0))),
+    y0: Math.max(0, Math.round(transform.mmToY(boxMm.y0))),
+    x1: Math.min(processedCanvas.width, Math.round(transform.mmToX(boxMm.x1))),
+    y1: Math.min(processedCanvas.height, Math.round(transform.mmToY(boxMm.y1))),
+  };
 }
 
 export function prepareFieldBoxForOCR(processedCanvas, boxMm, transform) {
@@ -581,10 +622,7 @@ export function prepareFieldBoxForOCR(processedCanvas, boxMm, transform) {
 export function prepareFieldBoxGrayscaleForVision(processedCanvas, boxMm, transform) {
   if (!transform || !boxMm) return { empty: true, canvas: null, dataUrl: '' };
 
-  const x0 = Math.max(0, Math.round(transform.mmToX(boxMm.x0)));
-  const y0 = Math.max(0, Math.round(transform.mmToY(boxMm.y0)));
-  const x1 = Math.min(processedCanvas.width, Math.round(transform.mmToX(boxMm.x1)));
-  const y1 = Math.min(processedCanvas.height, Math.round(transform.mmToY(boxMm.y1)));
+  const { x0, y0, x1, y1 } = getBoxPixelRect(processedCanvas, boxMm, transform);
 
   const sw = x1 - x0;
   const sh = y1 - y0;
@@ -692,11 +730,11 @@ function levenshtein(a, b) {
 }
 
 /**
- * Cross-matches offline OCR participant fields against registered participants
- * to correct minor character confusions when registerNumber or name closely matches.
+ * Finds a matching registered participant for optional suggestion ONLY.
+ * Never overwrites or alters the extracted handwritten OCR values.
  */
-export function matchParticipantRoster(fieldValues, fieldStatus, participants = []) {
-  if (!Array.isArray(participants) || participants.length === 0) return { matched: false };
+export function matchParticipantRoster(fieldValues, _fieldStatus, participants = []) {
+  if (!Array.isArray(participants) || participants.length === 0) return { matched: false, participant: null };
 
   const reg = String(fieldValues.registerNumber || '').trim().toUpperCase();
   let best = null;
@@ -730,22 +768,16 @@ export function matchParticipantRoster(fieldValues, fieldStatus, participants = 
     }
   }
 
-  if (!best) return { matched: false };
-
-  // Only fill empty or low-confidence fields from the matched roster record
-  if (!fieldValues.registerNumber || fieldStatus.registerNumber?.needsReview) {
-    fieldValues.registerNumber = best.registerNumber || fieldValues.registerNumber;
-  }
-  if (!fieldValues.participantName || fieldStatus.participantName?.needsReview) {
-    fieldValues.participantName = best.name || fieldValues.participantName;
-  }
-  if (!fieldValues.college || fieldStatus.college?.needsReview) {
-    fieldValues.college = best.college || fieldValues.college;
-  }
-  if (!fieldValues.department || fieldStatus.department?.needsReview) {
-    fieldValues.department = best.department || fieldValues.department;
-  }
-  return { matched: true, participant: best };
+  if (!best) return { matched: false, participant: null };
+  return {
+    matched: true,
+    participant: {
+      registerNumber: best.registerNumber || '',
+      name: best.name || '',
+      college: best.college || '',
+      department: best.department || '',
+    },
+  };
 }
 
 export function parseHeaderFieldsFallback(headerText, fieldSchemas = PARTICIPANT_FIELD_SCHEMAS) {
@@ -868,6 +900,7 @@ export async function analyzeAnswerSheet({
   vLines,
   paperDetected = false,
   gridBox = null,
+  gridCorners = null,
   gridValid = false,
   gridReason = '',
   givenPuzzle = null,
@@ -939,14 +972,17 @@ export async function analyzeAnswerSheet({
       height: processedCanvas.height,
       paperDetected,
       gridBox,
+      gridCorners,
     });
 
     const fieldValues = {};
     const fieldStatus = {};
+    const fieldCrops = {};
     const uncertainFields = [];
     let regionAEngine = 'offline-tesseract';
     let geminiQuotaExhausted = false;
     let geminiNotice = '';
+    let rosterSuggestion = null;
 
     if (transform) {
       const preparedBoxes = new Map();
@@ -955,6 +991,9 @@ export async function analyzeAnswerSheet({
       for (const field of fieldSchemas) {
         const box = prepareFieldBoxGrayscaleForVision(processedCanvas, field.valueBoxMm, transform);
         preparedBoxes.set(field.key, box);
+        if (box.dataUrl) {
+          fieldCrops[field.key] = box.dataUrl;
+        }
         if (!box.empty && box.dataUrl) {
           onlinePayload.push({
             key: field.key,
@@ -1016,10 +1055,10 @@ export async function analyzeAnswerSheet({
         }
       }
 
-      if (!onlineFields && participants.length > 0) {
+      if (participants.length > 0) {
         const rosterMatch = matchParticipantRoster(fieldValues, fieldStatus, participants);
         if (rosterMatch.matched) {
-          regionAEngine = 'offline-tesseract+roster';
+          rosterSuggestion = rosterMatch.participant;
         }
       }
     } else {
@@ -1038,7 +1077,10 @@ export async function analyzeAnswerSheet({
         }
       }
       if (participants.length > 0) {
-        matchParticipantRoster(fieldValues, fieldStatus, participants);
+        const rosterMatch = matchParticipantRoster(fieldValues, fieldStatus, participants);
+        if (rosterMatch.matched) {
+          rosterSuggestion = rosterMatch.participant;
+        }
       }
     }
 
@@ -1186,6 +1228,8 @@ export async function analyzeAnswerSheet({
       detectedDepartment,
       fieldValues,
       fieldStatus,
+      fieldCrops,
+      rosterSuggestion,
       uncertainFields,
       headerConfidence,
       headerText,

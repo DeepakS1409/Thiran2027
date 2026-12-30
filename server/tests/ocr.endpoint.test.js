@@ -148,6 +148,57 @@ async function run() {
       assert.strictEqual(okRes.body.fields.participantName.value, 'Deepak S');
       assert.strictEqual(okRes.body.fields.registerNumber.value, '01');
       assert.strictEqual(JSON.stringify(okRes.body).includes('fake-test-key'), false);
+
+      // 6. 404 on primary model triggers v1beta/models lookup & automatic retry
+      globalThis.fetch = async (url) => {
+        if (url.endsWith('/v1beta/models')) {
+          return {
+            status: 200,
+            ok: true,
+            json: async () => ({
+              models: [
+                { name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] },
+              ],
+            }),
+          };
+        }
+        if (url.includes('gemini-2.5-flash-lite:generateContent')) {
+          return {
+            status: 404,
+            ok: false,
+            json: async () => ({ error: { message: 'Model not found in region' } }),
+          };
+        }
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        fields: { participantName: { value: 'Deepak S', confidence: 95 } },
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+        };
+      };
+      const retry404Res = await postJson(
+        baseUrl,
+        '/api/ocr/handwriting',
+        { fields: [{ key: 'participantName', label: 'Participant Name', imageBase64: samplePng }] },
+        staffToken
+      );
+      assert.strictEqual(retry404Res.status, 200);
+      assert.strictEqual(retry404Res.body.ok, true);
+      assert.strictEqual(retry404Res.body.model, 'gemini-2.5-flash');
+      assert.strictEqual(retry404Res.body.fields.participantName.value, 'Deepak S');
     } finally {
       server.close();
     }

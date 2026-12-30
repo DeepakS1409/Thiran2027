@@ -3,7 +3,7 @@ const { requireAuth, requireRole } = require('../middleware/auth');
 
 const router = express.Router();
 
-const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash-lite';
+const DEFAULT_GEMINI_MODELS = ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash'];
 const MAX_FIELDS = 10;
 const MAX_IMAGE_CHARS = 700_000;
 
@@ -22,11 +22,88 @@ function extractBase64Parts(dataUrlOrBase64) {
   return null;
 }
 
+async function listAvailableGenerateModels(apiKey) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8000);
+  try {
+    const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models', {
+      method: 'GET',
+      headers: { 'x-goog-api-key': apiKey },
+      signal: controller.signal,
+    });
+    if (!res.ok) return [];
+    const data = await res.json().catch(() => ({}));
+    return (data.models || [])
+      .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
+      .map((m) => String(m.name || '').replace(/^models\//, ''))
+      .filter(Boolean);
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function callGeminiGenerateContent({ apiKey, model, prompt, parts }) {
+  const cleanModel = String(model || '').replace(/^models\//, '').trim();
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent`;
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12000);
+  try {
+    const apiRes = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts: [{ text: prompt }, ...parts] }],
+        generationConfig: {
+          temperature: 0,
+          responseMimeType: 'application/json',
+        },
+      }),
+      signal: controller.signal,
+    });
+
+    const bodyJson = typeof apiRes.json === 'function' ? await apiRes.json().catch(() => null) : null;
+    return { status: apiRes.status, ok: apiRes.ok, bodyJson, model: cleanModel };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+/**
+ * GET /api/ocr/status
+ * Checks whether GEMINI_API_KEY is configured and lists available v1beta generateContent models.
+ */
+router.get('/status', requireAuth, requireRole('SUPER_ADMIN', 'STAFF'), async (_req, res) => {
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  const configuredModel = (process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODELS[0]).replace(/^models\//, '').trim();
+  if (!apiKey) {
+    return res.json({
+      geminiConfigured: false,
+      configuredModel,
+      availableModels: [],
+      mode: 'offline-only',
+    });
+  }
+  const availableModels = await listAvailableGenerateModels(apiKey);
+  return res.json({
+    geminiConfigured: true,
+    configuredModel,
+    configuredModelAvailable: availableModels.length === 0 ? null : availableModels.includes(configuredModel),
+    availableModels: availableModels.slice(0, 15),
+    mode: 'hybrid',
+  });
+});
+
 /**
  * POST /api/ocr/handwriting
  * Recognizes handwritten Region A participant-detail crops using Gemini API Free Tier.
- * Returns { ok: false, fallback: true, quotaExhausted, reason } on missing key, 429 quota, or network error
- * so the client automatically falls back to free offline Tesseract.js + roster matching without blocking.
+ * Automatically tries verified v1beta models if the primary model returns 404,
+ * and returns { ok: false, fallback: true, quotaExhausted, reason } on missing key, 429 quota, or network error.
  */
 router.post('/handwriting', requireAuth, requireRole('SUPER_ADMIN', 'STAFF'), async (req, res) => {
   try {
@@ -72,34 +149,25 @@ router.post('/handwriting', requireAuth, requireRole('SUPER_ADMIN', 'STAFF'), as
       `Return ONLY valid JSON matching: {"fields": { "<key>": { "value": string, "confidence": number (0-100) } }} for keys: ${fieldOrder.map((f) => f.key).join(', ')}.`,
     ].join(' ');
 
-    const model = (process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL).trim();
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+    const primaryModel = (process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODELS[0]).replace(/^models\//, '').trim();
+    const candidates = [primaryModel, ...DEFAULT_GEMINI_MODELS.filter((m) => m !== primaryModel)];
 
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 12000);
+    let attempt = await callGeminiGenerateContent({ apiKey, model: candidates[0], prompt, parts });
 
-    let apiRes;
-    try {
-      apiRes = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey,
-        },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ text: prompt }, ...parts] }],
-          generationConfig: {
-            temperature: 0,
-            responseMimeType: 'application/json',
-          },
-        }),
-        signal: controller.signal,
-      });
-    } finally {
-      clearTimeout(timeout);
+    // If primary model returns 404 (not found / unsupported in v1beta), query official model list & retry
+    if (attempt.status === 404) {
+      const officialModels = await listAvailableGenerateModels(apiKey);
+      const retryCandidate =
+        officialModels.find((m) => candidates.includes(m) && m !== attempt.model) ||
+        officialModels.find((m) => m.includes('flash')) ||
+        candidates.find((m) => m !== attempt.model);
+
+      if (retryCandidate) {
+        attempt = await callGeminiGenerateContent({ apiKey, model: retryCandidate, prompt, parts });
+      }
     }
 
-    if (apiRes.status === 429) {
+    if (attempt.status === 429) {
       return res.json({
         ok: false,
         fallback: true,
@@ -108,16 +176,17 @@ router.post('/handwriting', requireAuth, requireRole('SUPER_ADMIN', 'STAFF'), as
       });
     }
 
-    if (!apiRes.ok) {
+    if (!attempt.ok) {
+      const apiErrMsg = attempt.bodyJson?.error?.message || `HTTP ${attempt.status}`;
       return res.json({
         ok: false,
         fallback: true,
         quotaExhausted: false,
-        reason: `Gemini API unavailable (HTTP ${apiRes.status}). Automatically switched to free offline OCR.`,
+        reason: `Gemini API (${attempt.model}) error: ${apiErrMsg}. Automatically switched to free offline OCR.`,
       });
     }
 
-    const payload = await apiRes.json();
+    const payload = attempt.bodyJson;
     const text = payload?.candidates?.[0]?.content?.parts?.[0]?.text || '';
     let parsedJson = null;
     try {
@@ -152,7 +221,7 @@ router.post('/handwriting', requireAuth, requireRole('SUPER_ADMIN', 'STAFF'), as
     return res.json({
       ok: true,
       fallback: false,
-      model,
+      model: attempt.model,
       fields: normalizedFields,
     });
   } catch (err) {

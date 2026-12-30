@@ -401,6 +401,7 @@ export default function ScanAnswerSheetsPage() {
         vLines: pre.vLines,
         paperDetected: pre.paperDetected,
         gridBox: pre.gridBox,
+        gridCorners: pre.gridCorners,
         gridValid: pre.gridValid,
         gridReason: pre.gridReason,
         givenPuzzle: selectedQuestion?.puzzle || null,
@@ -421,6 +422,8 @@ export default function ScanAnswerSheetsPage() {
         detectedRound: result.detectedRound,
         uncertainFields: result.uncertainFields || [],
         fieldStatus: result.fieldStatus || {},
+        fieldCrops: result.fieldCrops || {},
+        rosterSuggestion: result.rosterSuggestion || null,
         regionAEngine: result.regionAEngine,
         regionBEngine: result.regionBEngine,
         geminiQuotaExhausted: result.geminiQuotaExhausted,
@@ -1014,6 +1017,46 @@ export default function ScanAnswerSheetsPage() {
           {ocrMeta?.geminiNotice && (
             <div className="p-2.5 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 text-xs text-blue-800 dark:text-blue-200">
               {ocrMeta.geminiNotice}
+            </div>
+          )}
+
+          {ocrMeta?.rosterSuggestion && (
+            <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-slate-600 dark:text-slate-300">
+                Roster suggestion: <strong>{ocrMeta.rosterSuggestion.name}</strong> ({ocrMeta.rosterSuggestion.registerNumber} • {ocrMeta.rosterSuggestion.college} • {ocrMeta.rosterSuggestion.department})
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  const s = ocrMeta.rosterSuggestion;
+                  if (s.registerNumber) setRegisterNumber(s.registerNumber);
+                  if (s.name) setParticipantName(s.name);
+                  if (s.college) setCollege(s.college);
+                  if (s.department) setDepartment(s.department);
+                  setOcrMeta((m) => (m ? { ...m, uncertainFields: [] } : m));
+                }}
+                className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold"
+              >
+                Apply Suggestion
+              </button>
+            </div>
+          )}
+
+          {ocrMeta?.fieldCrops && Object.keys(ocrMeta.fieldCrops).length > 0 && (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {[
+                ['participantName', 'Name Crop'],
+                ['registerNumber', 'Reg No Crop'],
+                ['college', 'College Crop'],
+                ['department', 'Dept Crop'],
+              ].map(([k, lbl]) =>
+                ocrMeta.fieldCrops[k] ? (
+                  <div key={k} className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900">
+                    <div className="text-[10px] text-slate-500 mb-1">{lbl}</div>
+                    <img src={ocrMeta.fieldCrops[k]} alt={lbl} className="w-full h-7 object-contain bg-white rounded" />
+                  </div>
+                ) : null
+              )}
             </div>
           )}
 

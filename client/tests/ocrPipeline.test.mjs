@@ -320,8 +320,8 @@ const pred7 = await classifyDigitCNN(cell7.tensor, modelBytes);
 assert.equal(pred7.digit, 7, `Expected CNN to classify '7', got ${pred7.digit} (${pred7.confidence}%)`);
 const cnnMs = Date.now() - t0;
 
-// 8. Test offline participant roster fuzzy matching
-const fVals = { participantName: 'Deepk S', registerNumber: '01', college: '', department: '' };
+// 8. Test offline participant roster suggestion (must NOT silently overwrite OCR values)
+const fVals = { participantName: 'Deepk S', registerNumber: '01', college: 'SECE', department: 'IT' };
 const fStat = {
   participantName: { needsReview: true },
   registerNumber: { needsReview: false },
@@ -332,8 +332,23 @@ const rosterRes = matchParticipantRoster(fVals, fStat, [
   { registerNumber: '01', name: 'Deepak S', college: 'SECE', department: 'IT' },
 ]);
 assert.equal(rosterRes.matched, true);
-assert.equal(fVals.participantName, 'Deepak S');
-assert.equal(fVals.college, 'SECE');
-assert.equal(fVals.department, 'IT');
+assert.equal(rosterRes.participant.name, 'Deepak S');
+assert.equal(fVals.participantName, 'Deepk S', 'Original OCR result must not be silently overwritten');
+
+// 9. Test gridCorners-based affine transform for tilted sheet
+const tiltedTf = computeA4Transform({
+  width: 1000,
+  height: 1400,
+  paperDetected: false,
+  gridCorners: [
+    { x: 0.16, y: 0.30 },
+    { x: 0.85, y: 0.32 },
+    { x: 0.83, y: 0.79 },
+    { x: 0.14, y: 0.77 },
+  ],
+});
+const namePt = tiltedTf.mmToPoint(52.5, 50.8);
+assert.ok(namePt.x > 200 && namePt.x < 350);
+assert.ok(namePt.y > 200 && namePt.y < 300);
 
 console.log(`✓ In-browser ONNX Digit CNN (1 & 7 in ${cnnMs}ms) and offline roster fuzzy match verified`);
