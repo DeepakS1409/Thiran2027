@@ -187,12 +187,14 @@ assert.equal(
   sanitizeAndValidateFieldValue('Department: Information Technology', extendedSchemas[3], 91, 55, extendedSchemas).value,
   'Information Technology'
 );
+const yearSchema = extendedSchemas.find((f) => f.key === 'year');
+const classSchema = extendedSchemas.find((f) => f.key === 'className');
 assert.equal(
-  sanitizeAndValidateFieldValue('Year: II', extendedSchemas[4], 90, 55, extendedSchemas).value,
+  sanitizeAndValidateFieldValue('Year: II', yearSchema, 90, 55, extendedSchemas).value,
   'II'
 );
 assert.equal(
-  sanitizeAndValidateFieldValue('Class: IT-A', extendedSchemas[5], 90, 55, extendedSchemas).value,
+  sanitizeAndValidateFieldValue('Class: IT-A', classSchema, 90, 55, extendedSchemas).value,
   'IT-A'
 );
 
@@ -373,5 +375,18 @@ const deptCanvas = makeMockCanvas(1050, 1485, (x, y) => {
 });
 const deptBox = prepareFieldBoxGrayscaleForVision(deptCanvas, PARTICIPANT_FIELD_SCHEMAS[3].valueBoxMm, tf);
 assert.equal(deptBox.empty, false, 'Short "IT" inside wide department box must not be treated as empty');
+
+// 11. Indian 10-digit Mobile Number OCR validation & backward compatibility
+const mobSchema = PARTICIPANT_FIELD_SCHEMAS.find((f) => f.key === 'mobileNumber');
+assert.ok(mobSchema, 'mobileNumber schema must exist');
+assert.equal(isPrintedLabelOrTemplateText('Mobile No.:', PARTICIPANT_FIELD_SCHEMAS), true);
+assert.equal(sanitizeAndValidateFieldValue('9876543210', mobSchema, 92, 55, PARTICIPANT_FIELD_SCHEMAS).value, '9876543210');
+assert.equal(sanitizeAndValidateFieldValue('+91 98765-43210', mobSchema, 90, 55, PARTICIPANT_FIELD_SCHEMAS).value, '9876543210');
+const badMob1 = sanitizeAndValidateFieldValue('1234567890', mobSchema, 95, 55, PARTICIPANT_FIELD_SCHEMAS);
+assert.equal(badMob1.value, '');
+assert.equal(badMob1.needsReview, true);
+const badMob2 = sanitizeAndValidateFieldValue('98765', mobSchema, 95, 55, PARTICIPANT_FIELD_SCHEMAS);
+assert.equal(badMob2.value, '');
+assert.equal(badMob2.needsReview, true);
 
 console.log(`✓ In-browser ONNX Digit CNN (1 & 7 in ${cnnMs}ms) and offline roster fuzzy match verified`);

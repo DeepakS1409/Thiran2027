@@ -8,13 +8,15 @@ import {
   Upload,
   FileSpreadsheet,
   Award,
+  QrCode,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { api } from '../utils/api';
 import { useToast } from '../context/ToastContext';
 import ConfirmDialog from '../components/ConfirmDialog';
+import QrScannerModal from '../components/QrScannerModal';
 
-export default function ParticipantsPage() {
+export default function ParticipantsPage({ onOpenParticipantDetails }) {
   const toast = useToast();
   const [participants, setParticipants] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -29,6 +31,9 @@ export default function ParticipantsPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [topN, setTopN] = useState(20);
+  const [qrOpen, setQrOpen] = useState(false);
+  const [qrBusy, setQrBusy] = useState(false);
+  const [qrError, setQrError] = useState('');
 
   const [form, setForm] = useState({
     name: '',
@@ -39,6 +44,7 @@ export default function ParticipantsPage() {
     qualifiedForRound2: false,
     email: '',
     phone: '',
+    mobileNumber: '',
   });
 
   const loadParticipants = useCallback(async () => {
@@ -84,6 +90,7 @@ export default function ParticipantsPage() {
         qualifiedForRound2: false,
         email: '',
         phone: '',
+        mobileNumber: '',
       });
       loadParticipants();
     } catch (err) {
@@ -107,7 +114,8 @@ export default function ParticipantsPage() {
           department: r.Department || r.Dept || r.department || 'General',
           roundAssigned: Number(r.Round || r.roundAssigned) === 2 ? 2 : 1,
           email: r.Email || r.email || '',
-          phone: r.Phone || r.phone || '',
+          phone: r.Phone || r.phone || r['Mobile Number'] || r.Mobile || r.mobileNumber || '',
+          mobileNumber: r['Mobile Number'] || r.Mobile || r.mobileNumber || r.Phone || r.phone || '',
         }))
         .filter((p) => p.name && p.registerNumber);
 
@@ -165,6 +173,25 @@ export default function ParticipantsPage() {
       loadParticipants();
     } catch (err) {
       toast.error(err.message);
+    }
+  };
+
+  const handleQrDetected = async (questionId) => {
+    if (!questionId) {
+      setQrError('Invalid THIRAN QR code. Expected a valid Question ID (e.g. THIRAN-R1-001).');
+      return;
+    }
+    setQrBusy(true);
+    setQrError('');
+    try {
+      const details = await api.get(`/participants/by-question/${encodeURIComponent(questionId)}`);
+      setQrOpen(false);
+      toast.success(`Loaded details for ${details.participant.name} (${questionId})`);
+      onOpenParticipantDetails?.(details);
+    } catch (err) {
+      setQrError(err.message || `No record found for Question ID ${questionId}.`);
+    } finally {
+      setQrBusy(false);
     }
   };
 
@@ -269,6 +296,16 @@ export default function ParticipantsPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setQrError('');
+              setQrOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-semibold"
+          >
+            <QrCode className="w-3.5 h-3.5" /> Scan QR
+          </button>
           <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-700">
             <Upload className="w-3.5 h-3.5" /> Import CSV/Excel
             <input type="file" accept=".csv,.xlsx,.xls" onChange={handleBulkImport} className="hidden" />
@@ -334,6 +371,7 @@ export default function ParticipantsPage() {
                   <th className="px-4 py-3 font-medium">Name</th>
                   <th className="px-4 py-3 font-medium">College</th>
                   <th className="px-4 py-3 font-medium">Department</th>
+                  <th className="px-4 py-3 font-medium">Mobile No.</th>
                   <th className="px-4 py-3 font-medium">Round</th>
                   <th className="px-4 py-3 font-medium">Question / Score</th>
                   <th className="px-4 py-3 font-medium text-center">Round 2 Qualified</th>
@@ -349,6 +387,9 @@ export default function ParticipantsPage() {
                     <td className="px-4 py-3 font-medium text-slate-900 dark:text-white">{p.name}</td>
                     <td className="px-4 py-3 text-xs text-slate-600 dark:text-slate-300">{p.college}</td>
                     <td className="px-4 py-3 text-xs text-slate-600 dark:text-slate-300">{p.department}</td>
+                    <td className="px-4 py-3 text-xs font-mono-code text-slate-600 dark:text-slate-300">
+                      {p.mobileNumber || p.phone || '—'}
+                    </td>
                     <td className="px-4 py-3 text-xs">Round {p.roundAssigned}</td>
                     <td className="px-4 py-3 text-xs font-mono-code">
                       {p.questionId || '—'}{' '}
@@ -434,6 +475,15 @@ export default function ParticipantsPage() {
                   <option value={2}>Round 2 (Medium)</option>
                 </select>
               </div>
+              <input
+                type="tel"
+                inputMode="numeric"
+                maxLength={10}
+                placeholder="Mobile Number (10-digit Indian, optional)"
+                value={form.mobileNumber}
+                onChange={(e) => setForm({ ...form, mobileNumber: e.target.value.replace(/\D/g, '').slice(0, 10) })}
+                className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-mono-code"
+              />
               <button
                 type="submit"
                 className="w-full mt-2 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold"
@@ -452,6 +502,17 @@ export default function ParticipantsPage() {
         confirmLabel="Remove"
         onConfirm={handleDelete}
         onCancel={() => setDeleteTarget(null)}
+      />
+
+      <QrScannerModal
+        open={qrOpen}
+        onClose={() => {
+          setQrOpen(false);
+          setQrError('');
+        }}
+        onDetected={handleQrDetected}
+        busy={qrBusy}
+        errorMessage={qrError}
       />
     </div>
   );

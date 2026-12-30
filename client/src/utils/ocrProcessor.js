@@ -352,6 +352,14 @@ export const PARTICIPANT_FIELD_SCHEMAS = [
     valueBoxMm: { x0: 42.5, y0: 68.5, x1: 120.5, y1: 79.0 },
     labelAliases: ['department', 'dept'],
   },
+  {
+    key: 'mobileNumber',
+    resultKey: 'detectedMobileNumber',
+    type: 'mobileNumber',
+    // A4 template: label "Mobile No.:" at x=19..41mm, write-in line x=42..118mm, baseline y=83mm
+    valueBoxMm: { x0: 41.5, y0: 78.2, x1: 120.5, y1: 85.8 },
+    labelAliases: ['mobile no', 'mobile number', 'mobile', 'phone'],
+  },
 ];
 
 const STATIC_TEMPLATE_PHRASES = [
@@ -364,6 +372,8 @@ const STATIC_TEMPLATE_PHRASES = [
   'college',
   'department',
   'dept',
+  'mobile no',
+  'mobile number',
   'question id',
   'year',
   'class',
@@ -458,6 +468,24 @@ export function sanitizeAndValidateFieldValue(
       return { value: '', rawValue: cleaned, confidence: normConf, empty: false, needsReview: true, reason: 'invalid_format' };
     }
     return { value: reg, rawValue: String(rawText || '').trim(), confidence: normConf, empty: false, needsReview: false };
+  }
+
+  if (fieldSchema.type === 'mobileNumber') {
+    let digits = cleaned.replace(/[\s\-()+]/g, '');
+    if (digits.length === 12 && digits.startsWith('91')) {
+      digits = digits.slice(2);
+    }
+    if (!/^[6-9]\d{9}$/.test(digits)) {
+      return {
+        value: '',
+        rawValue: cleaned,
+        confidence: normConf,
+        empty: false,
+        needsReview: true,
+        reason: 'invalid_indian_mobile',
+      };
+    }
+    return { value: digits, rawValue: String(rawText || '').trim(), confidence: normConf, empty: false, needsReview: false };
   }
 
   if (fieldSchema.type === 'name') {
@@ -778,6 +806,7 @@ export function matchParticipantRoster(fieldValues, _fieldStatus, participants =
       name: best.name || '',
       college: best.college || '',
       department: best.department || '',
+      mobileNumber: best.mobileNumber || best.phone || '',
     },
   };
 }
@@ -895,6 +924,26 @@ export function validateScanStructure({
  * Runs QR decoding, Region A (participant details above grid) OCR,
  * and Region B (9x9 = 81 cells) Sudoku digit OCR.
  */
+let geminiCooldownUntil = 0;
+let geminiCooldownReason = '';
+let geminiCooldownErrorType = '';
+
+export function getGeminiCooldownState() {
+  const remainingMs = Math.max(0, geminiCooldownUntil - Date.now());
+  return {
+    active: remainingMs > 0,
+    remainingSeconds: Math.ceil(remainingMs / 1000),
+    reason: geminiCooldownReason,
+    errorType: geminiCooldownErrorType,
+  };
+}
+
+export function resetGeminiCooldown() {
+  geminiCooldownUntil = 0;
+  geminiCooldownReason = '';
+  geminiCooldownErrorType = '';
+}
+
 export async function analyzeAnswerSheet({
   processedCanvas,
   rectifiedGridCanvas,
@@ -982,8 +1031,10 @@ export async function analyzeAnswerSheet({
     const fieldCrops = {};
     const fieldDiagnostics = {};
     const uncertainFields = [];
-    let regionAEngine = 'offline-tesseract';
+    let regionAEngine = 'Tesseract Fallback';
+    let regionAModel = '';
     let geminiQuotaExhausted = false;
+    let geminiErrorType = '';
     let geminiNotice = '';
     let rawGeminiText = '';
     let rosterSuggestion = null;
@@ -1009,24 +1060,46 @@ export async function analyzeAnswerSheet({
 
       let onlineFields = null;
       if (onlinePayload.length > 0 && typeof recognizeHandwritingOnline === 'function') {
-        try {
-          onProgress('Region A: Recognizing handwritten details (Gemini Free Tier)...');
-          const onlineRes = await recognizeHandwritingOnline(onlinePayload);
-          if (onlineRes?.ok && onlineRes.fields) {
-            onlineFields = onlineRes.fields;
-            rawGeminiText = onlineRes.rawResponseText || '';
-            regionAEngine = `gemini (${onlineRes.model || 'gemini-3.5-flash-lite'})`;
-          } else {
-            geminiQuotaExhausted = Boolean(onlineRes?.quotaExhausted);
-            geminiNotice = onlineRes?.reason || 'Switched to free offline OCR.';
+        const cooldown = getGeminiCooldownState();
+        if (cooldown.active) {
+          geminiQuotaExhausted = cooldown.errorType === 'quota_exhausted';
+          geminiErrorType = cooldown.errorType;
+          geminiNotice = `${cooldown.reason} (Retrying Gemini after ${cooldown.remainingSeconds}s cooldown)`;
+        } else {
+          try {
+            onProgress('Region A: Recognizing handwritten details (Gemini)...');
+            const onlineRes = await recognizeHandwritingOnline(onlinePayload);
+            if (onlineRes?.ok && onlineRes.fields) {
+              resetGeminiCooldown();
+              onlineFields = onlineRes.fields;
+              rawGeminiText = onlineRes.rawResponseText || '';
+              regionAEngine = 'Gemini';
+              regionAModel = onlineRes.model || 'gemini-3.5-flash-lite';
+            } else {
+              geminiQuotaExhausted = Boolean(onlineRes?.quotaExhausted);
+              geminiErrorType = onlineRes?.errorType || (geminiQuotaExhausted ? 'quota_exhausted' : 'api_error');
+              geminiNotice = onlineRes?.reason || 'Switched to Tesseract Fallback.';
+              const cdSec = Number(onlineRes?.cooldownSeconds || 0);
+              if (cdSec > 0) {
+                geminiCooldownUntil = Date.now() + cdSec * 1000;
+                geminiCooldownReason = geminiNotice;
+                geminiCooldownErrorType = geminiErrorType;
+              }
+            }
+          } catch (err) {
+            geminiErrorType = 'network_error';
+            geminiNotice = err?.message
+              ? `Gemini network error (${err.message}). Switched to Tesseract Fallback.`
+              : 'Gemini network error. Switched to Tesseract Fallback.';
+            geminiCooldownUntil = Date.now() + 30_000;
+            geminiCooldownReason = geminiNotice;
+            geminiCooldownErrorType = geminiErrorType;
           }
-        } catch (err) {
-          geminiNotice = err?.message || 'Gemini API unreachable. Using free offline OCR.';
         }
       }
 
       if (!onlineFields && onlinePayload.length > 0) {
-        onProgress('Region A: Running offline handwriting OCR...');
+        onProgress('Region A: Running Tesseract Fallback + Roster Match...');
         await worker.setParameters({
           tessedit_char_whitelist: '',
           tessedit_pageseg_mode: PSM.SINGLE_LINE,
@@ -1111,6 +1184,7 @@ export async function analyzeAnswerSheet({
     const detectedRegNo = fieldValues.registerNumber || '';
     const detectedCollege = fieldValues.college || '';
     const detectedDepartment = fieldValues.department || '';
+    const detectedMobileNumber = fieldValues.mobileNumber || '';
 
     // REGION B: 9x9 Sudoku digits (81 cells) via in-browser ONNX handwritten digit CNN (offline, zero API calls)
     const recognizedGrid = Array.from({ length: 9 }, () => Array(9).fill(0));
@@ -1249,6 +1323,7 @@ export async function analyzeAnswerSheet({
       detectedName,
       detectedCollege,
       detectedDepartment,
+      detectedMobileNumber,
       fieldValues,
       fieldStatus,
       fieldCrops,
@@ -1262,8 +1337,10 @@ export async function analyzeAnswerSheet({
       confidenceGrid,
       scanValidation,
       regionAEngine,
+      regionAModel,
       regionBEngine,
       geminiQuotaExhausted,
+      geminiErrorType,
       geminiNotice,
     };
   } finally {

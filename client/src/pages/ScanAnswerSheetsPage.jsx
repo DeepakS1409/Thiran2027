@@ -73,6 +73,7 @@ export default function ScanAnswerSheetsPage() {
   const [participantName, setParticipantName] = useState('');
   const [college, setCollege] = useState('Sri Eshwar College of Engineering');
   const [department, setDepartment] = useState('CSE');
+  const [mobileNumber, setMobileNumber] = useState('');
   const [completionTimeSeconds, setCompletionTimeSeconds] = useState('');
   const [timeReliablyCaptured, setTimeReliablyCaptured] = useState(false);
   const [allowDuplicateOverride, setAllowDuplicateOverride] = useState(false);
@@ -415,6 +416,7 @@ export default function ScanAnswerSheetsPage() {
       setParticipantName(result.detectedName || '');
       setCollege(result.detectedCollege || '');
       setDepartment(result.detectedDepartment || '');
+      setMobileNumber(result.detectedMobileNumber || '');
 
       setOcrMeta({
         qrDecoded: result.qrDecoded,
@@ -427,13 +429,17 @@ export default function ScanAnswerSheetsPage() {
         rawGeminiText: result.rawGeminiText || '',
         rosterSuggestion: result.rosterSuggestion || null,
         regionAEngine: result.regionAEngine,
+        regionAModel: result.regionAModel,
         regionBEngine: result.regionBEngine,
         geminiQuotaExhausted: result.geminiQuotaExhausted,
+        geminiErrorType: result.geminiErrorType,
         geminiNotice: result.geminiNotice,
       });
 
-      if (result.geminiQuotaExhausted) {
-        toast.warning(result.geminiNotice || 'Gemini free-tier quota exhausted. Using free offline OCR.');
+      if (result.geminiErrorType === 'model_not_found') {
+        toast.error(result.geminiNotice || 'Gemini model configuration error (404). Using Tesseract Fallback.');
+      } else if (result.geminiQuotaExhausted) {
+        toast.warning(result.geminiNotice || 'Gemini free-tier quota exhausted. Switched to Tesseract Fallback.');
       }
 
       const mergedGrid = result.recognizedGrid.map((row, r) =>
@@ -499,6 +505,11 @@ export default function ScanAnswerSheetsPage() {
       toast.error('Please enter Question ID, Register Number, and Participant Name.');
       return;
     }
+    const cleanMobile = String(mobileNumber || '').trim();
+    if (cleanMobile && !/^[6-9]\d{9}$/.test(cleanMobile)) {
+      toast.error('Mobile Number must be a valid 10-digit Indian mobile number (starting with 6–9).');
+      return;
+    }
     if (lowConfCount > 0 && !gridVerified) {
       toast.error(
         'Cannot automatically finalize evaluation while low-confidence digits remain unverified.'
@@ -521,6 +532,7 @@ export default function ScanAnswerSheetsPage() {
       if (submission) {
         const corrRes = await api.put(`/submissions/${submission._id}/correct`, {
           recognizedGrid,
+          mobileNumber: cleanMobile,
           completionTimeSeconds: completionTimeSeconds ? Number(completionTimeSeconds) : null,
           timeReliablyCaptured,
           verify: true,
@@ -533,6 +545,7 @@ export default function ScanAnswerSheetsPage() {
           participantName,
           college,
           department,
+          mobileNumber: cleanMobile,
           questionId,
           recognizedGrid,
           confidenceGrid,
@@ -1006,18 +1019,32 @@ export default function ScanAnswerSheetsPage() {
           </div>
 
           {ocrMeta?.regionAEngine && (
-            <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
-              <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800">
+            <div className="flex flex-wrap items-center gap-2 text-[11px]">
+              <span
+                className={`px-2.5 py-0.5 rounded-full font-medium ${
+                  ocrMeta.regionAEngine === 'Gemini'
+                    ? 'bg-emerald-100 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300'
+                }`}
+              >
                 Region A: <strong>{ocrMeta.regionAEngine}</strong>
+                {ocrMeta.regionAModel ? ` (${ocrMeta.regionAModel})` : ''}
+                {ocrMeta.regionAEngine === 'Tesseract Fallback' && ocrMeta.rosterSuggestion ? ' + Roster Match' : ''}
               </span>
-              <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800">
+              <span className="px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
                 Region B: <strong>{ocrMeta.regionBEngine}</strong>
               </span>
             </div>
           )}
 
           {ocrMeta?.geminiNotice && (
-            <div className="p-2.5 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 text-xs text-blue-800 dark:text-blue-200">
+            <div
+              className={`p-2.5 rounded-xl border text-xs ${
+                ocrMeta.geminiErrorType === 'model_not_found'
+                  ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
+                  : 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200'
+              }`}
+            >
               {ocrMeta.geminiNotice}
             </div>
           )}
@@ -1035,6 +1062,7 @@ export default function ScanAnswerSheetsPage() {
                   if (s.name) setParticipantName(s.name);
                   if (s.college) setCollege(s.college);
                   if (s.department) setDepartment(s.department);
+                  if (s.mobileNumber) setMobileNumber(s.mobileNumber);
                   setOcrMeta((m) => (m ? { ...m, uncertainFields: [] } : m));
                 }}
                 className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold"
@@ -1051,6 +1079,7 @@ export default function ScanAnswerSheetsPage() {
                 ['registerNumber', 'Reg No Crop'],
                 ['college', 'College Crop'],
                 ['department', 'Dept Crop'],
+                ['mobileNumber', 'Mobile Crop'],
               ].map(([k, lbl]) =>
                 ocrMeta.fieldCrops[k] ? (
                   <div key={k} className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900">
@@ -1078,22 +1107,44 @@ export default function ScanAnswerSheetsPage() {
                   ['registerNumber', registerNumber],
                   ['college', college],
                   ['department', department],
+                  ['mobileNumber', mobileNumber],
                 ].map(([key, formVal]) => {
                   const d = ocrMeta.fieldDiagnostics[key] || {};
                   return (
                     <div key={key} className="flex flex-wrap gap-2 border-b border-slate-200/60 dark:border-slate-800 pb-1">
                       <span className="font-bold">{key}:</span>
-                      <span>raw=&quot;{d.rawValue || ''}&quot;</span>
-                      <span>parsed=&quot;{d.parsedValue || ''}&quot;</span>
+                      <span>
+                        raw=&quot;
+                        {key === 'mobileNumber' && import.meta.env.PROD && d.rawValue
+                          ? d.rawValue.replace(/\d(?=\d{2})/g, '*')
+                          : d.rawValue || ''}
+                        &quot;
+                      </span>
+                      <span>
+                        parsed=&quot;
+                        {key === 'mobileNumber' && import.meta.env.PROD && d.parsedValue
+                          ? d.parsedValue.replace(/\d(?=\d{2})/g, '*')
+                          : d.parsedValue || ''}
+                        &quot;
+                      </span>
                       <span>conf={d.confidence ?? 0}%</span>
-                      <span>form=&quot;{formVal || ''}&quot;</span>
+                      <span>
+                        form=&quot;
+                        {key === 'mobileNumber' && import.meta.env.PROD && formVal
+                          ? formVal.replace(/\d(?=\d{2})/g, '*')
+                          : formVal || ''}
+                        &quot;
+                      </span>
                       <span>({d.reason || 'n/a'})</span>
                     </div>
                   );
                 })}
                 {ocrMeta.rawGeminiText && (
                   <div className="pt-1 text-slate-500 break-all">
-                    rawGemini: {ocrMeta.rawGeminiText}
+                    rawGemini:{' '}
+                    {import.meta.env.PROD
+                      ? ocrMeta.rawGeminiText.replace(/\b[6-9]\d{9}\b/g, (m) => `${m.slice(0, 2)}******${m.slice(-2)}`)
+                      : ocrMeta.rawGeminiText}
                   </div>
                 )}
               </div>
@@ -1197,6 +1248,29 @@ export default function ScanAnswerSheetsPage() {
                 placeholder="CSE / ECE / IT"
                 className={`w-full px-3 py-2 rounded-xl border bg-slate-50 dark:bg-slate-900 text-xs ${
                   ocrMeta?.uncertainFields?.includes('department')
+                    ? 'border-amber-400 ring-1 ring-amber-400/50'
+                    : 'border-slate-200 dark:border-slate-700'
+                }`}
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                Mobile Number (10-digit Indian)
+              </label>
+              <input
+                type="tel"
+                inputMode="numeric"
+                maxLength={10}
+                value={mobileNumber}
+                onChange={(e) => {
+                  const digits = e.target.value.replace(/\D/g, '').slice(0, 10);
+                  setMobileNumber(digits);
+                  setOcrMeta((m) => m ? { ...m, uncertainFields: (m.uncertainFields || []).filter((f) => f !== 'mobileNumber') } : m);
+                }}
+                placeholder="9876543210"
+                className={`w-full px-3 py-2 rounded-xl border bg-slate-50 dark:bg-slate-900 text-xs font-mono-code ${
+                  ocrMeta?.uncertainFields?.includes('mobileNumber')
                     ? 'border-amber-400 ring-1 ring-amber-400/50'
                     : 'border-slate-200 dark:border-slate-700'
                 }`}

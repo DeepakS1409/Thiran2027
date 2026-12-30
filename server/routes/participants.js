@@ -5,6 +5,14 @@ const { requireAuth } = require('../middleware/auth');
 const router = express.Router();
 
 const REG_NO_PATTERN = /^[A-Z0-9]{4,20}$/;
+const INDIAN_MOBILE_PATTERN = /^[6-9]\d{9}$/;
+
+function normalizeIndianMobile(raw) {
+  const digits = String(raw || '').replace(/[\s\-()+]/g, '');
+  if (!digits) return '';
+  if (digits.length === 12 && digits.startsWith('91')) return digits.slice(2);
+  return digits;
+}
 
 // Advanced search across participants, submissions, and evaluations
 router.get('/advanced-search', requireAuth, async (req, res) => {
@@ -35,6 +43,7 @@ router.get('/advanced-search', requireAuth, async (req, res) => {
       const latestEval = pEvals[0] || null;
       return {
         ...p,
+        mobileNumber: p.mobileNumber || p.phone || '',
         submissionId: latestSub?._id || '',
         questionId: latestSub?.questionId || '',
         evaluationStatus: latestEval ? 'evaluated' : latestSub ? latestSub.status : 'not_submitted',
@@ -75,12 +84,128 @@ router.get('/advanced-search', requireAuth, async (req, res) => {
           p.registerNumber.toLowerCase().includes(s) ||
           p.college.toLowerCase().includes(s) ||
           p.department.toLowerCase().includes(s) ||
+          (p.mobileNumber || p.phone || '').includes(s) ||
           p.questionId.toLowerCase().includes(s) ||
           p.submissionId.toLowerCase().includes(s)
       );
     }
 
     return res.json({ participants: results });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+router.get('/lookup', requireAuth, async (req, res) => {
+  try {
+    const reg = String(req.query.registerNumber || '').trim().toUpperCase();
+    if (!reg) return res.status(400).json({ error: 'registerNumber is required.' });
+    const participant = await dal.participants.findOne({ registerNumber: reg });
+    if (!participant) return res.status(404).json({ error: 'Participant not found.' });
+    return res.json({
+      participant: {
+        ...participant,
+        mobileNumber: participant.mobileNumber || participant.phone || '',
+      },
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// Lookup participant + all round submissions/evaluations from a scanned Question ID (QR code)
+router.get('/by-question/:questionId', requireAuth, async (req, res) => {
+  try {
+    const qId = String(req.params.questionId || '').trim().toUpperCase();
+    if (!/^THIRAN-R[12]-\d{3}$/.test(qId)) {
+      return res.status(400).json({ error: 'Invalid Question ID format in QR code.' });
+    }
+
+    const [matchedSubmission, matchedAssignment] = await Promise.all([
+      dal.submissions.findOne({ questionId: qId }),
+      dal.paperAssignments.findOne({ questionId: qId }),
+    ]);
+
+    if (!matchedSubmission && !matchedAssignment) {
+      return res.status(404).json({
+        error: `No participant or submission record found for Question ID ${qId}.`,
+      });
+    }
+
+    const targetReg = String(
+      matchedSubmission?.registerNumber || matchedAssignment?.registerNumber || ''
+    )
+      .trim()
+      .toUpperCase();
+    const targetPartId = matchedSubmission?.participantId || matchedAssignment?.participantId || '';
+
+    let participant = null;
+    if (targetReg) {
+      participant = await dal.participants.findOne({ registerNumber: targetReg });
+    }
+    if (!participant && targetPartId) {
+      participant = await dal.participants.findOne({ _id: targetPartId });
+    }
+
+    // Fallback synthesized profile if submission/assignment exists without participant row
+    const profile = participant
+      ? {
+          ...participant,
+          mobileNumber: participant.mobileNumber || participant.phone || matchedSubmission?.mobileNumber || '',
+        }
+      : {
+          _id: targetPartId || '',
+          name: matchedSubmission?.participantName || matchedAssignment?.participantName || 'Unknown',
+          registerNumber: targetReg,
+          college: matchedSubmission?.college || matchedAssignment?.college || '',
+          department: matchedSubmission?.department || matchedAssignment?.department || '',
+          mobileNumber: matchedSubmission?.mobileNumber || '',
+          roundAssigned: matchedSubmission?.round || matchedAssignment?.round || 1,
+          qualifiedForRound2: false,
+        };
+
+    const [allSubs, allEvals, allAssigns] = await Promise.all([
+      targetReg ? dal.submissions.find({ registerNumber: targetReg }, { sort: { round: 1, createdAt: -1 } }) : [],
+      targetReg ? dal.evaluations.find({ registerNumber: targetReg }) : [],
+      targetReg ? dal.paperAssignments.find({ registerNumber: targetReg }) : [],
+    ]);
+
+    const evalBySubId = new Map(allEvals.map((e) => [String(e.submissionId), e]));
+    const roundsMap = new Map();
+
+    for (const s of allSubs) {
+      if (!roundsMap.has(s.round)) {
+        const q = await dal.questions.findOne({ questionId: s.questionId });
+        roundsMap.set(s.round, {
+          round: s.round,
+          questionId: s.questionId,
+          submission: s,
+          evaluation: evalBySubId.get(String(s._id)) || null,
+          question: q || null,
+        });
+      }
+    }
+
+    for (const a of allAssigns) {
+      if (!roundsMap.has(a.round)) {
+        const q = await dal.questions.findOne({ questionId: a.questionId });
+        roundsMap.set(a.round, {
+          round: a.round,
+          questionId: a.questionId,
+          submission: null,
+          evaluation: null,
+          question: q || null,
+        });
+      }
+    }
+
+    const rounds = Array.from(roundsMap.values()).sort((a, b) => a.round - b.round);
+
+    return res.json({
+      matchedQuestionId: qId,
+      participant: profile,
+      rounds,
+    });
   } catch (err) {
     return res.status(500).json({ error: err.message });
   }
@@ -120,7 +245,7 @@ router.get('/', requireAuth, async (req, res) => {
 
 router.post('/', requireAuth, async (req, res) => {
   try {
-    const { name, registerNumber, college, department, roundAssigned, qualifiedForRound2, email, phone } = req.body || {};
+    const { name, registerNumber, college, department, roundAssigned, qualifiedForRound2, email, phone, mobileNumber } = req.body || {};
     if (!name || !registerNumber || !college || !department) {
       return res.status(400).json({ error: 'Name, Register Number, College, and Department are required.' });
     }
@@ -128,6 +253,11 @@ router.post('/', requireAuth, async (req, res) => {
     const reg = String(registerNumber).trim().toUpperCase();
     if (!REG_NO_PATTERN.test(reg)) {
       return res.status(400).json({ error: 'Register Number must be 4–20 alphanumeric characters (e.g. 23CS001).' });
+    }
+
+    const normMobile = normalizeIndianMobile(mobileNumber ?? phone ?? '');
+    if (normMobile && !INDIAN_MOBILE_PATTERN.test(normMobile)) {
+      return res.status(400).json({ error: 'Mobile Number must be a valid 10-digit Indian mobile number (starting with 6–9).' });
     }
 
     const existing = await dal.participants.findOne({ registerNumber: reg });
@@ -143,7 +273,8 @@ router.post('/', requireAuth, async (req, res) => {
       roundAssigned: Number(roundAssigned) === 2 ? 2 : 1,
       qualifiedForRound2: Boolean(qualifiedForRound2),
       email: email ? String(email).trim() : '',
-      phone: phone ? String(phone).trim() : '',
+      phone: normMobile,
+      mobileNumber: normMobile,
     });
 
     return res.status(201).json({ participant: created });
@@ -191,7 +322,13 @@ router.post('/bulk', requireAuth, async (req, res) => {
 
 router.put('/:id', requireAuth, async (req, res) => {
   try {
-    const { name, college, department, roundAssigned, email, phone } = req.body || {};
+    const { name, college, department, roundAssigned, email, phone, mobileNumber } = req.body || {};
+    const hasMobileUpdate = mobileNumber !== undefined || phone !== undefined;
+    const normMobile = hasMobileUpdate ? normalizeIndianMobile(mobileNumber ?? phone ?? '') : undefined;
+    if (hasMobileUpdate && normMobile && !INDIAN_MOBILE_PATTERN.test(normMobile)) {
+      return res.status(400).json({ error: 'Mobile Number must be a valid 10-digit Indian mobile number (starting with 6–9).' });
+    }
+
     const updated = await dal.participants.findOneAndUpdate(
       { _id: req.params.id },
       {
@@ -201,7 +338,7 @@ router.put('/:id', requireAuth, async (req, res) => {
           ...(department !== undefined ? { department: String(department).trim() } : {}),
           ...(roundAssigned !== undefined ? { roundAssigned: Number(roundAssigned) === 2 ? 2 : 1 } : {}),
           ...(email !== undefined ? { email: String(email).trim() } : {}),
-          ...(phone !== undefined ? { phone: String(phone).trim() } : {}),
+          ...(hasMobileUpdate ? { phone: normMobile, mobileNumber: normMobile } : {}),
         },
       }
     );

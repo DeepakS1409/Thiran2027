@@ -89,9 +89,13 @@ async function run() {
       assert.strictEqual(noKeyRes.body.fallback, true);
       assert.strictEqual(noKeyRes.body.quotaExhausted, false);
 
-      // 4. Gemini 429 quota exhausted returns quotaExhausted: true + fallback: true
+      // 4. Gemini 429 quota exhausted returns quotaExhausted: true + errorType: 'quota_exhausted'
       process.env.GEMINI_API_KEY = 'fake-test-key';
-      globalThis.fetch = async () => ({ status: 429, ok: false });
+      globalThis.fetch = async () => ({
+        status: 429,
+        ok: false,
+        json: async () => ({ error: { message: 'Resource has been exhausted' } }),
+      });
       const quotaRes = await postJson(
         baseUrl,
         '/api/ocr/handwriting',
@@ -102,6 +106,54 @@ async function run() {
       assert.strictEqual(quotaRes.body.ok, false);
       assert.strictEqual(quotaRes.body.fallback, true);
       assert.strictEqual(quotaRes.body.quotaExhausted, true);
+      assert.strictEqual(quotaRes.body.errorType, 'quota_exhausted');
+      assert.strictEqual(quotaRes.body.cooldownSeconds, 120);
+
+      // 4b. Gemini 503 service unavailable returns service_unavailable (not quotaExhausted)
+      globalThis.fetch = async () => ({
+        status: 503,
+        ok: false,
+        json: async () => ({ error: { message: 'Model overloaded' } }),
+      });
+      const res503 = await postJson(
+        baseUrl,
+        '/api/ocr/handwriting',
+        { fields: [{ key: 'participantName', label: 'Participant Name', imageBase64: samplePng }] },
+        staffToken
+      );
+      assert.strictEqual(res503.body.fallback, true);
+      assert.strictEqual(res503.body.quotaExhausted, false);
+      assert.strictEqual(res503.body.errorType, 'service_unavailable');
+
+      // 4c. Gemini 404 model not found returns model_not_found (never quota_exhausted)
+      globalThis.fetch = async () => ({
+        status: 404,
+        ok: false,
+        json: async () => ({ error: { message: 'Model not found' } }),
+      });
+      const res404 = await postJson(
+        baseUrl,
+        '/api/ocr/handwriting',
+        { fields: [{ key: 'participantName', label: 'Participant Name', imageBase64: samplePng }] },
+        staffToken
+      );
+      assert.strictEqual(res404.body.fallback, true);
+      assert.strictEqual(res404.body.quotaExhausted, false);
+      assert.strictEqual(res404.body.errorType, 'model_not_found');
+
+      // 4d. Network failure returns network_error
+      globalThis.fetch = async () => {
+        throw new Error('ECONNRESET');
+      };
+      const netRes = await postJson(
+        baseUrl,
+        '/api/ocr/handwriting',
+        { fields: [{ key: 'participantName', label: 'Participant Name', imageBase64: samplePng }] },
+        staffToken
+      );
+      assert.strictEqual(netRes.body.fallback, true);
+      assert.strictEqual(netRes.body.quotaExhausted, false);
+      assert.strictEqual(netRes.body.errorType, 'network_error');
 
       // 5. Successful Gemini structured JSON response using default gemini-3.5-flash-lite
       globalThis.fetch = async (url, opts) => {
@@ -120,6 +172,9 @@ async function run() {
                         fields: {
                           participantName: { value: 'Deepak S', confidence: 93 },
                           registerNumber: { value: '01', confidence: 96 },
+                          college: { value: 'SECE', confidence: 92 },
+                          department: { value: 'IT', confidence: 91 },
+                          mobileNumber: { value: '9876543210', confidence: 94 },
                         },
                       }),
                     },
@@ -138,6 +193,9 @@ async function run() {
           fields: [
             { key: 'participantName', label: 'Participant Name', imageBase64: samplePng },
             { key: 'registerNumber', label: 'Register No', imageBase64: samplePng },
+            { key: 'college', label: 'College Name', imageBase64: samplePng },
+            { key: 'department', label: 'Department', imageBase64: samplePng },
+            { key: 'mobileNumber', label: 'Mobile No', imageBase64: samplePng },
           ],
         },
         staffToken
@@ -147,6 +205,10 @@ async function run() {
       assert.strictEqual(okRes.body.model, 'gemini-3.5-flash-lite');
       assert.strictEqual(okRes.body.fields.participantName.value, 'Deepak S');
       assert.strictEqual(okRes.body.fields.registerNumber.value, '01');
+      assert.strictEqual(okRes.body.fields.college.value, 'SECE');
+      assert.strictEqual(okRes.body.fields.department.value, 'IT');
+      assert.strictEqual(okRes.body.fields.mobileNumber.value, '9876543210');
+      assert.strictEqual(okRes.body.fields.mobileNumber.confidence, 94);
       assert.strictEqual(JSON.stringify(okRes.body).includes('fake-test-key'), false);
 
       // 6. 404/403 on primary model triggers v1beta/models lookup & automatic retry

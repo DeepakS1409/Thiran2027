@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
-import { Save, Database, Download, Upload, KeyRound, Eye, EyeOff } from 'lucide-react';
+import { Save, Database, Download, Upload, KeyRound, Eye, EyeOff, Trash2 } from 'lucide-react';
 import { api } from '../utils/api';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { validatePasswordChange } from '../utils/passwordValidation';
+import ConfirmDialog from '../components/ConfirmDialog';
 
 export default function SettingsPage() {
   const { admin } = useAuth();
@@ -20,6 +21,8 @@ export default function SettingsPage() {
   const [showPass, setShowPass] = useState({ current: false, next: false, confirm: false });
   const [changingPass, setChangingPass] = useState(false);
   const [passFeedback, setPassFeedback] = useState({ type: '', text: '' });
+  const [resetAudit, setResetAudit] = useState(null);
+  const [resetting, setResetting] = useState(false);
 
   useEffect(() => {
     api
@@ -109,6 +112,33 @@ export default function SettingsPage() {
       toast.error(err.message);
     } finally {
       setChangingPass(false);
+    }
+  };
+
+  const handlePreviewReset = async () => {
+    try {
+      const audit = await api.get('/cleanup/competition-reset');
+      setResetAudit(audit);
+    } catch (err) {
+      toast.error(err.message);
+    }
+  };
+
+  const handleConfirmReset = async () => {
+    if (!resetAudit || resetting) return;
+    setResetting(true);
+    try {
+      const res = await api.post('/cleanup/competition-reset', {
+        confirmToken: 'RESET_ALL_COMPETITION_DATA',
+      });
+      toast.success(res.message);
+      setResetAudit(null);
+      const refreshed = await api.get('/settings');
+      setSettings(refreshed.settings);
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setResetting(false);
     }
   };
 
@@ -353,6 +383,41 @@ export default function SettingsPage() {
           </div>
         </div>
       )}
+
+      {/* Fresh Competition Data Reset (SUPER_ADMIN only) */}
+      {isSuperAdmin && (
+        <div className="rounded-2xl bg-white dark:bg-[#0F172A] border border-rose-200 dark:border-rose-900/60 p-6 space-y-3">
+          <h3 className="text-base font-bold text-rose-700 dark:text-rose-400">
+            Fresh Competition Data Reset
+          </h3>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Permanently delete all questions, answer keys, participants, submissions, evaluations, paper assignments, sessions, and uploaded scan images. SUPER_ADMIN/STAFF accounts, settings, and audit logs are preserved.
+          </p>
+          <button
+            type="button"
+            onClick={handlePreviewReset}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold"
+          >
+            <Trash2 className="w-4 h-4" /> Preview &amp; Reset Competition Data
+          </button>
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={Boolean(resetAudit)}
+        title="Confirm Complete Competition Data Reset"
+        message={
+          resetAudit
+            ? `Permanently delete ${resetAudit.totalToDelete} total competition record(s)? (Questions: ${resetAudit.counts.questions}, Answer Keys: ${resetAudit.counts.answerKeys}, Participants: ${resetAudit.counts.participants}, Submissions: ${resetAudit.counts.submissions}, Evaluations: ${resetAudit.counts.evaluations}, Paper Assignments: ${resetAudit.counts.paperAssignments}, Sessions: ${resetAudit.counts.sessions}, Scan Images: ${resetAudit.counts.uploadFiles}). Preserved: ${resetAudit.preservedCounts.admins} admin/staff account(s), settings, and ${resetAudit.preservedCounts.auditLogs} audit log(s).`
+            : ''
+        }
+        confirmLabel={resetting ? 'Resetting...' : 'Delete Permanently'}
+        variant="danger"
+        onConfirm={handleConfirmReset}
+        onCancel={() => {
+          if (!resetting) setResetAudit(null);
+        }}
+      />
     </div>
   );
 }

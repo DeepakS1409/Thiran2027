@@ -126,7 +126,6 @@ async function runResetAndRegenerate() {
     dal.answerKeys.deleteMany({}),
     dal.paperAssignments.deleteMany({}),
     dal.sessions.deleteMany({}),
-    dal.auditLogs.deleteMany({}),
   ]);
 
   // Remove uploaded test scan images
@@ -135,10 +134,10 @@ async function runResetAndRegenerate() {
     fs.unlinkSync(path.join(UPLOAD_DIR, file));
   }
 
-  // Generate fresh 150 Round 1 (Easy) + 100 Round 2 (Medium) unique verified puzzles
+  // Generate fresh 250 Round 1 (Easy) + 150 Round 2 (Medium) unique verified puzzles
   const hashes = new Set();
-  const r1 = await generateVerifiedRound(1, 150, hashes);
-  const r2 = await generateVerifiedRound(2, 100, hashes);
+  const r1 = await generateVerifiedRound(1, 250, hashes);
+  const r2 = await generateVerifiedRound(2, 150, hashes);
 
   await dal.questions.insertMany([...r1.questions, ...r2.questions]);
   await dal.answerKeys.insertMany([...r1.answerKeys, ...r2.answerKeys]);

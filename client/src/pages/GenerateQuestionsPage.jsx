@@ -40,8 +40,8 @@ export default function GenerateQuestionsPage({ onNavigate }) {
     }
   };
 
-  const r1Remaining = Math.max(0, 150 - stats.round1Count);
-  const r2Remaining = Math.max(0, 100 - stats.round2Count);
+  const r1Remaining = Math.max(0, 250 - stats.round1Count);
+  const r2Remaining = Math.max(0, 150 - stats.round2Count);
 
   return (
     <div className="space-y-6">
@@ -55,17 +55,17 @@ export default function GenerateQuestionsPage({ onNavigate }) {
               </div>
               <div>
                 <h3 className="text-sm font-bold text-slate-900 dark:text-white">Round 1 – Easy Sudoku</h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">Target: 150 unique puzzles (38–44 clues)</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">Target: 250 unique puzzles (38–44 clues)</p>
               </div>
             </div>
             <span className="text-lg font-bold text-slate-900 dark:text-white">
-              {stats.round1Count} / 150
+              {stats.round1Count} / 250
             </span>
           </div>
           <div className="w-full h-2.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
             <div
               className="h-full bg-gradient-to-r from-emerald-500 to-teal-500 transition-all"
-              style={{ width: `${Math.min(100, (stats.round1Count / 150) * 100)}%` }}
+              style={{ width: `${Math.min(100, (stats.round1Count / 250) * 100)}%` }}
             />
           </div>
           {r1Remaining > 0 && (
@@ -87,17 +87,17 @@ export default function GenerateQuestionsPage({ onNavigate }) {
               </div>
               <div>
                 <h3 className="text-sm font-bold text-slate-900 dark:text-white">Round 2 – Medium Sudoku</h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">Target: 100 unique puzzles (28–34 clues)</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">Target: 150 unique puzzles (28–34 clues)</p>
               </div>
             </div>
             <span className="text-lg font-bold text-slate-900 dark:text-white">
-              {stats.round2Count} / 100
+              {stats.round2Count} / 150
             </span>
           </div>
           <div className="w-full h-2.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
             <div
               className="h-full bg-gradient-to-r from-violet-600 to-indigo-500 transition-all"
-              style={{ width: `${Math.min(100, (stats.round2Count / 100) * 100)}%` }}
+              style={{ width: `${Math.min(100, (stats.round2Count / 150) * 100)}%` }}
             />
           </div>
           {r2Remaining > 0 && (
@@ -138,14 +138,14 @@ export default function GenerateQuestionsPage({ onNavigate }) {
 
           <div>
             <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
-              Number of Puzzles (1–150)
+              Number of Puzzles (1–250)
             </label>
             <input
               type="number"
               min={1}
-              max={150}
+              max={250}
               value={count}
-              onChange={(e) => setCount(Math.min(150, Math.max(1, Number(e.target.value) || 1)))}
+              onChange={(e) => setCount(Math.min(250, Math.max(1, Number(e.target.value) || 1)))}
               className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm"
             />
           </div>

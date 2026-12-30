@@ -59,6 +59,15 @@ const upload = multer({
   },
 });
 
+const INDIAN_MOBILE_PATTERN = /^[6-9]\d{9}$/;
+
+function normalizeIndianMobile(raw) {
+  const digits = String(raw || '').replace(/[\s\-()+]/g, '');
+  if (!digits) return '';
+  if (digits.length === 12 && digits.startsWith('91')) return digits.slice(2);
+  return digits;
+}
+
 function validateGrid(grid) {
   if (!Array.isArray(grid) || grid.length !== 9) return false;
   for (const row of grid) {
@@ -104,6 +113,7 @@ router.post('/', requireAuth, async (req, res) => {
       participantName,
       college,
       department,
+      mobileNumber,
       questionId,
       recognizedGrid,
       confidenceGrid,
@@ -117,6 +127,13 @@ router.post('/', requireAuth, async (req, res) => {
     if (!registerNumber || !participantName || !questionId || !recognizedGrid) {
       return res.status(400).json({
         error: 'registerNumber, participantName, questionId, and recognizedGrid are required.',
+      });
+    }
+
+    const normMobile = normalizeIndianMobile(mobileNumber || '');
+    if (normMobile && !INDIAN_MOBILE_PATTERN.test(normMobile)) {
+      return res.status(400).json({
+        error: 'Mobile Number must be a valid 10-digit Indian mobile number (starting with 6–9).',
       });
     }
 
@@ -156,8 +173,15 @@ router.post('/', requireAuth, async (req, res) => {
         registerNumber: reg,
         college: String(college || 'Sri Eshwar College of Engineering').trim(),
         department: String(department || 'General').trim(),
+        phone: normMobile,
+        mobileNumber: normMobile,
         roundAssigned: question.round,
       });
+    } else if (normMobile && !participant.mobileNumber && !participant.phone) {
+      participant = await dal.participants.findOneAndUpdate(
+        { _id: participant._id },
+        { $set: { mobileNumber: normMobile, phone: normMobile } }
+      );
     }
 
     const confGrid = Array.isArray(confidenceGrid) && confidenceGrid.length === 9
@@ -183,6 +207,7 @@ router.post('/', requireAuth, async (req, res) => {
       participantName: participant.name,
       college: participant.college,
       department: participant.department,
+      mobileNumber: normMobile || participant.mobileNumber || participant.phone || '',
       questionId: question.questionId,
       round: question.round,
       recognizedGrid,
@@ -214,15 +239,23 @@ router.post('/', requireAuth, async (req, res) => {
   }
 });
 
-// Manual correction of recognized grid (audit-logged)
+// Manual correction of recognized grid and/or participant mobileNumber (audit-logged)
 router.put('/:id/correct', requireAuth, async (req, res) => {
   try {
-    const { recognizedGrid, completionTimeSeconds, timeReliablyCaptured, verify } = req.body || {};
+    const { recognizedGrid, completionTimeSeconds, timeReliablyCaptured, verify, mobileNumber } = req.body || {};
     const existing = await dal.submissions.findOne({ _id: req.params.id });
     if (!existing) return res.status(404).json({ error: 'Submission not found.' });
 
     if (!validateGrid(recognizedGrid)) {
       return res.status(400).json({ error: 'recognizedGrid must be a valid 9x9 matrix.' });
+    }
+
+    const hasMobileUpdate = mobileNumber !== undefined;
+    const normMobile = hasMobileUpdate ? normalizeIndianMobile(mobileNumber) : undefined;
+    if (hasMobileUpdate && normMobile && !INDIAN_MOBILE_PATTERN.test(normMobile)) {
+      return res.status(400).json({
+        error: 'Mobile Number must be a valid 10-digit Indian mobile number (starting with 6–9).',
+      });
     }
 
     const changes = [];
@@ -248,9 +281,17 @@ router.put('/:id/correct', requireAuth, async (req, res) => {
           status: verify === false ? existing.status : 'verified',
           ...(completionTimeSeconds !== undefined ? { completionTimeSeconds } : {}),
           ...(timeReliablyCaptured !== undefined ? { timeReliablyCaptured } : {}),
+          ...(hasMobileUpdate ? { mobileNumber: normMobile } : {}),
         },
       }
     );
+
+    if (hasMobileUpdate && existing.participantId) {
+      await dal.participants.findOneAndUpdate(
+        { _id: existing.participantId },
+        { $set: { mobileNumber: normMobile, phone: normMobile } }
+      );
+    }
 
     await dal.auditLogs.create({
       action: 'MANUAL_CORRECTION',

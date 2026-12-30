@@ -18,8 +18,8 @@ router.get('/', requireAuth, async (req, res) => {
         maxScore: 81,
         allowDuplicateSubmissions: false,
         lowConfidenceThreshold: 70,
-        round1TargetCount: 150,
-        round2TargetCount: 100,
+        round1TargetCount: 250,
+        round2TargetCount: 150,
       });
     }
     return res.json({ settings, dbMode: getDbMode() });

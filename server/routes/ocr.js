@@ -145,6 +145,7 @@ router.post('/handwriting', requireAuth, requireRole('SUPER_ADMIN', 'STAFF'), as
       'Read ONLY the handwritten text entered by the participant.',
       'Ignore any printed labels, colons, headings, or horizontal underlines.',
       'For registerNumber, preserve every digit and letter in exact left-to-right order (including leading zeros; distinguish 0/O, 1/7, 2/Z, 5/S, 6/G, 8/B carefully).',
+      'For mobileNumber, extract the exact handwritten 10-digit mobile number without guessing, correcting, or inventing digits.',
       'For college and department, preserve short abbreviations verbatim (such as SECE, IT, CSE, ECE).',
       'If a box is blank or unreadable, return empty string "" with confidence 0.',
       'Never invent or guess missing characters.',
@@ -171,21 +172,51 @@ router.post('/handwriting', requireAuth, requireRole('SUPER_ADMIN', 'STAFF'), as
     }
 
     if (attempt.status === 429) {
+      const apiErrMsg = attempt.bodyJson?.error?.message || 'Quota exceeded';
       return res.json({
         ok: false,
         fallback: true,
+        errorType: 'quota_exhausted',
         quotaExhausted: true,
-        reason: 'Gemini free-tier quota exhausted (429). Automatically switched to free offline OCR.',
+        cooldownSeconds: 120,
+        reason: `Gemini free-tier quota exhausted (429: ${apiErrMsg}). Switched to Tesseract Fallback.`,
+      });
+    }
+
+    if (attempt.status === 404) {
+      const apiErrMsg = attempt.bodyJson?.error?.message || 'Model not found';
+      return res.json({
+        ok: false,
+        fallback: true,
+        errorType: 'model_not_found',
+        quotaExhausted: false,
+        cooldownSeconds: 0,
+        reason: `Gemini model configuration error (404 on ${attempt.model}): ${apiErrMsg}. Switched to Tesseract Fallback.`,
+      });
+    }
+
+    if (attempt.status === 503) {
+      const apiErrMsg = attempt.bodyJson?.error?.message || 'Service unavailable';
+      return res.json({
+        ok: false,
+        fallback: true,
+        errorType: 'service_unavailable',
+        quotaExhausted: false,
+        cooldownSeconds: 45,
+        reason: `Gemini service temporarily unavailable (503: ${apiErrMsg}). Switched to Tesseract Fallback.`,
       });
     }
 
     if (!attempt.ok) {
       const apiErrMsg = attempt.bodyJson?.error?.message || `HTTP ${attempt.status}`;
+      const isQuotaText = /quota|resource_exhausted|rate limit/i.test(apiErrMsg);
       return res.json({
         ok: false,
         fallback: true,
-        quotaExhausted: false,
-        reason: `Gemini API (${attempt.model}) error: ${apiErrMsg}. Automatically switched to free offline OCR.`,
+        errorType: isQuotaText ? 'quota_exhausted' : 'api_error',
+        quotaExhausted: isQuotaText,
+        cooldownSeconds: isQuotaText ? 120 : 30,
+        reason: `Gemini API (${attempt.model}) error: ${apiErrMsg}. Switched to Tesseract Fallback.`,
       });
     }
 
@@ -237,11 +268,13 @@ router.post('/handwriting', requireAuth, requireRole('SUPER_ADMIN', 'STAFF'), as
     return res.json({
       ok: false,
       fallback: true,
+      errorType: err?.name === 'AbortError' ? 'timeout' : 'network_error',
       quotaExhausted: false,
+      cooldownSeconds: 30,
       reason:
         err?.name === 'AbortError'
-          ? 'Gemini API request timed out. Automatically switched to free offline OCR.'
-          : 'Gemini API request failed. Automatically switched to free offline OCR.',
+          ? 'Gemini API request timed out. Switched to Tesseract Fallback.'
+          : 'Gemini network error. Switched to Tesseract Fallback.',
     });
   }
 });

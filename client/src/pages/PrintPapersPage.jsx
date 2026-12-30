@@ -52,7 +52,7 @@ async function buildRoundPDF(questions, roundLabel, competitionName, institution
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(10);
     doc.setLineWidth(0.35);
-    doc.rect(15, 50, pageW - 30, 30);
+    doc.rect(15, 50, pageW - 30, 36);
 
     doc.text('Participant Name:', 19, 58);
     doc.line(52, 58.5, 118, 58.5);
@@ -69,6 +69,10 @@ async function buildRoundPDF(questions, roundLabel, competitionName, institution
     doc.text('Question ID:', 122, 76);
     doc.setFont('courier', 'bold');
     doc.text(q.questionId, 146, 76);
+
+    doc.setFont('helvetica', 'normal');
+    doc.text('Mobile No.:', 19, 83);
+    doc.line(42, 83.5, 118, 83.5);
 
     // 9x9 Sudoku Grid (Centered, large 144mm x 144mm -> 16mm per cell)
     const gridSize = 144;

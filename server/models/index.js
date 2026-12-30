@@ -24,6 +24,7 @@ const participantSchema = new mongoose.Schema({
   qualifiedForRound2: { type: Boolean, default: false },
   email: { type: String, trim: true, default: '' },
   phone: { type: String, trim: true, default: '' },
+  mobileNumber: { type: String, trim: true, default: '' },
   createdAt: { type: Date, default: Date.now },
 });
 
@@ -52,6 +53,7 @@ const submissionSchema = new mongoose.Schema({
   participantName: { type: String, required: true },
   college: { type: String, default: '' },
   department: { type: String, default: '' },
+  mobileNumber: { type: String, trim: true, default: '' },
   questionId: { type: String, required: true, index: true },
   round: { type: Number, enum: [1, 2], required: true },
   recognizedGrid: { type: [[Number]], required: true },
@@ -76,6 +78,7 @@ const evaluationSchema = new mongoose.Schema({
   participantName: { type: String, required: true },
   college: { type: String, default: '' },
   department: { type: String, default: '' },
+  mobileNumber: { type: String, trim: true, default: '' },
   questionId: { type: String, required: true },
   round: { type: Number, enum: [1, 2], required: true, index: true },
   totalFilled: { type: Number, required: true },
@@ -107,8 +110,8 @@ const competitionSettingsSchema = new mongoose.Schema({
   maxScore: { type: Number, default: 81 },
   allowDuplicateSubmissions: { type: Boolean, default: false },
   lowConfidenceThreshold: { type: Number, default: 70 },
-  round1TargetCount: { type: Number, default: 150 },
-  round2TargetCount: { type: Number, default: 100 },
+  round1TargetCount: { type: Number, default: 250 },
+  round2TargetCount: { type: Number, default: 150 },
   superAdminMigrationStatus: {
     type: String,
     enum: ['IDLE', 'IN_PROGRESS', 'COMPLETED', 'FAILED'],

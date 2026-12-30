@@ -18,8 +18,8 @@ router.get('/stats', requireAuth, async (req, res) => {
       round1Count: round1.length,
       round2Count: round2.length,
       invalidCount: invalid.length,
-      round1Target: 150,
-      round2Target: 100,
+      round1Target: 250,
+      round2Target: 150,
     });
   } catch (err) {
     return res.status(500).json({ error: err.message });
@@ -63,8 +63,8 @@ router.post('/generate', requireAuth, async (req, res) => {
   try {
     const round = Number(req.body?.round);
     const rawCount = Number(req.body?.count);
-    if (!Number.isInteger(rawCount) || rawCount < 1 || rawCount > 150) {
-      return res.status(400).json({ error: 'Count must be an integer between 1 and 150.' });
+    if (!Number.isInteger(rawCount) || rawCount < 1 || rawCount > 250) {
+      return res.status(400).json({ error: 'Count must be an integer between 1 and 250.' });
     }
     const count = rawCount;
 

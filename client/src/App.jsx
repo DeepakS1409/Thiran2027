@@ -11,6 +11,7 @@ import GenerateQuestionsPage from './pages/GenerateQuestionsPage';
 import PrintPapersPage from './pages/PrintPapersPage';
 import ScanAnswerSheetsPage from './pages/ScanAnswerSheetsPage';
 import ParticipantsPage from './pages/ParticipantsPage';
+import ParticipantDetailsPage from './pages/ParticipantDetailsPage';
 import ResultsLeaderboardPage from './pages/ResultsLeaderboardPage';
 import ReportsPage from './pages/ReportsPage';
 import SettingsPage from './pages/SettingsPage';
@@ -22,6 +23,7 @@ import ManageTeamPage from './pages/ManageTeamPage';
 function AppShell() {
   const { admin, loading } = useAuth();
   const [activePage, setActivePage] = useState('dashboard');
+  const [participantDetails, setParticipantDetails] = useState(null);
   const [health, setHealth] = useState({
     apiOnline: true,
     dbMode: 'local-json',
@@ -87,7 +89,21 @@ function AppShell() {
       case 'verification':
         return <VerificationCenterPage />;
       case 'participants':
-        return <ParticipantsPage />;
+        return (
+          <ParticipantsPage
+            onOpenParticipantDetails={(details) => {
+              setParticipantDetails(details);
+              setActivePage('participant-details');
+            }}
+          />
+        );
+      case 'participant-details':
+        return (
+          <ParticipantDetailsPage
+            details={participantDetails}
+            onBack={() => setActivePage('participants')}
+          />
+        );
       case 'results':
         return <ResultsLeaderboardPage />;
       case 'reports':

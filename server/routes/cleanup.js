@@ -1,11 +1,41 @@
 const express = require('express');
+const fs = require('fs');
+const path = require('path');
 const mongoose = require('mongoose');
-const { Evaluation, Submission, Question, AnswerKey, Admin, AuditLog } = require('../models');
+const {
+  Evaluation,
+  Submission,
+  Question,
+  AnswerKey,
+  Participant,
+  PaperAssignment,
+  CompetitionSession,
+  CompetitionSettings,
+  Admin,
+  AuditLog,
+} = require('../models');
+const dal = require('../services/dal');
 const db = require('../config/db');
 const { requireAuth, requireRole } = require('../middleware/auth');
 
 const router = express.Router();
 const CONFIRM_TOKEN = 'DELETE_DEEPAK_01_R1';
+const RESET_CONFIRM_TOKEN = 'RESET_ALL_COMPETITION_DATA';
+const UPLOAD_DIR = path.resolve(__dirname, '..', 'uploads');
+
+function listUploadImageFiles() {
+  if (!fs.existsSync(UPLOAD_DIR)) return [];
+  return fs.readdirSync(UPLOAD_DIR).filter((f) => /\.(png|jpe?g|webp)$/i.test(f));
+}
+
+function isTransactionUnsupportedError(err) {
+  const msg = String(err?.message || '');
+  return (
+    err?.code === 20 ||
+    err?.codeName === 'IllegalOperation' ||
+    msg.includes('Transaction numbers are only allowed on a replica set member or mongos')
+  );
+}
 
 // All cleanup routes require authenticated SUPER_ADMIN
 router.use(requireAuth, requireRole('SUPER_ADMIN'));
@@ -162,6 +192,184 @@ router.post('/test-leaderboard-entry', async (req, res) => {
     });
   } catch {
     return res.status(500).json({ error: 'Targeted cleanup failed.' });
+  }
+});
+
+// Read-only audit of all competition data before a full fresh reset (SUPER_ADMIN only)
+router.get('/competition-reset', async (_req, res) => {
+  try {
+    const [
+      questions,
+      answerKeys,
+      participants,
+      submissions,
+      evaluations,
+      paperAssignments,
+      sessions,
+      admins,
+      settings,
+      auditLogs,
+    ] = await Promise.all([
+      dal.questions.countDocuments({}),
+      dal.answerKeys.countDocuments({}),
+      dal.participants.countDocuments({}),
+      dal.submissions.countDocuments({}),
+      dal.evaluations.countDocuments({}),
+      dal.paperAssignments.countDocuments({}),
+      dal.sessions.countDocuments({}),
+      dal.admins.countDocuments({}),
+      dal.settings.countDocuments({}),
+      dal.auditLogs.countDocuments({}),
+    ]);
+
+    const uploadFiles = listUploadImageFiles().length;
+    const totalToDelete =
+      questions +
+      answerKeys +
+      participants +
+      submissions +
+      evaluations +
+      paperAssignments +
+      sessions +
+      uploadFiles;
+
+    return res.json({
+      readOnly: true,
+      confirmTokenRequired: RESET_CONFIRM_TOKEN,
+      totalToDelete,
+      counts: {
+        questions,
+        answerKeys,
+        participants,
+        submissions,
+        evaluations,
+        paperAssignments,
+        sessions,
+        uploadFiles,
+      },
+      preservedCounts: {
+        admins,
+        settings,
+        auditLogs,
+      },
+    });
+  } catch {
+    return res.status(500).json({ error: 'Failed to audit competition data.' });
+  }
+});
+
+// Confirmed permanent reset of all competition data (SUPER_ADMIN only; preserves admins, settings, and audit logs)
+router.post('/competition-reset', async (req, res) => {
+  try {
+    const { confirmToken } = req.body || {};
+    if (confirmToken !== RESET_CONFIRM_TOKEN) {
+      return res.status(400).json({
+        error: `Explicit confirmation required. Provide confirmToken: "${RESET_CONFIRM_TOKEN}".`,
+      });
+    }
+
+    const isAtlas = db.getDbMode() === 'mongodb-atlas' && mongoose.connection.readyState === 1;
+
+    const deletedCounts = {
+      questions: 0,
+      answerKeys: 0,
+      participants: 0,
+      submissions: 0,
+      evaluations: 0,
+      paperAssignments: 0,
+      sessions: 0,
+      uploadFiles: 0,
+    };
+
+    const auditEntry = {
+      action: 'COMPETITION_DATA_RESET',
+      entityType: 'system',
+      entityId: 'THIRAN_2027',
+      adminEmail: req.admin.email,
+      details: deletedCounts,
+    };
+
+    if (isAtlas) {
+      const session = await mongoose.startSession();
+      try {
+        session.startTransaction();
+        deletedCounts.questions = (await Question.deleteMany({}, { session })).deletedCount || 0;
+        deletedCounts.answerKeys = (await AnswerKey.deleteMany({}, { session })).deletedCount || 0;
+        deletedCounts.participants = (await Participant.deleteMany({}, { session })).deletedCount || 0;
+        deletedCounts.submissions = (await Submission.deleteMany({}, { session })).deletedCount || 0;
+        deletedCounts.evaluations = (await Evaluation.deleteMany({}, { session })).deletedCount || 0;
+        deletedCounts.paperAssignments = (await PaperAssignment.deleteMany({}, { session })).deletedCount || 0;
+        deletedCounts.sessions = (await CompetitionSession.deleteMany({}, { session })).deletedCount || 0;
+        await CompetitionSettings.findOneAndUpdate(
+          { key: 'default' },
+          { $set: { round1TargetCount: 250, round2TargetCount: 150, updatedAt: new Date() } },
+          { session }
+        );
+        await AuditLog.create([auditEntry], { session });
+        await session.commitTransaction();
+      } catch (txErr) {
+        if (session.inTransaction()) {
+          await session.abortTransaction().catch(() => {});
+        }
+        if (!isTransactionUnsupportedError(txErr)) {
+          throw txErr;
+        }
+        deletedCounts.questions = (await Question.deleteMany({})).deletedCount || 0;
+        deletedCounts.answerKeys = (await AnswerKey.deleteMany({})).deletedCount || 0;
+        deletedCounts.participants = (await Participant.deleteMany({})).deletedCount || 0;
+        deletedCounts.submissions = (await Submission.deleteMany({})).deletedCount || 0;
+        deletedCounts.evaluations = (await Evaluation.deleteMany({})).deletedCount || 0;
+        deletedCounts.paperAssignments = (await PaperAssignment.deleteMany({})).deletedCount || 0;
+        deletedCounts.sessions = (await CompetitionSession.deleteMany({})).deletedCount || 0;
+        await CompetitionSettings.findOneAndUpdate(
+          { key: 'default' },
+          { $set: { round1TargetCount: 250, round2TargetCount: 150, updatedAt: new Date() } }
+        );
+        await AuditLog.create(auditEntry);
+      } finally {
+        await session.endSession();
+      }
+    } else {
+      deletedCounts.questions = (await dal.questions.deleteMany({})).deletedCount || 0;
+      deletedCounts.answerKeys = (await dal.answerKeys.deleteMany({})).deletedCount || 0;
+      deletedCounts.participants = (await dal.participants.deleteMany({})).deletedCount || 0;
+      deletedCounts.submissions = (await dal.submissions.deleteMany({})).deletedCount || 0;
+      deletedCounts.evaluations = (await dal.evaluations.deleteMany({})).deletedCount || 0;
+      deletedCounts.paperAssignments = (await dal.paperAssignments.deleteMany({})).deletedCount || 0;
+      deletedCounts.sessions = (await dal.sessions.deleteMany({})).deletedCount || 0;
+      await dal.settings.findOneAndUpdate(
+        { key: 'default' },
+        { $set: { round1TargetCount: 250, round2TargetCount: 150, updatedAt: new Date().toISOString() } }
+      );
+      await dal.auditLogs.create(auditEntry);
+    }
+
+    const uploadFiles = listUploadImageFiles();
+    for (const file of uploadFiles) {
+      const fullPath = path.join(UPLOAD_DIR, file);
+      if (fs.existsSync(fullPath)) {
+        fs.unlinkSync(fullPath);
+        deletedCounts.uploadFiles++;
+      }
+    }
+
+    const [preservedAdmins, preservedSettings, preservedAuditLogs] = await Promise.all([
+      dal.admins.countDocuments({}),
+      dal.settings.countDocuments({}),
+      dal.auditLogs.countDocuments({}),
+    ]);
+
+    return res.json({
+      message: 'All competition data permanently reset. Admin accounts, settings, and audit logs preserved.',
+      deletedCounts,
+      preservedCounts: {
+        admins: preservedAdmins,
+        settings: preservedSettings,
+        auditLogs: preservedAuditLogs,
+      },
+    });
+  } catch {
+    return res.status(500).json({ error: 'Competition data reset failed.' });
   }
 });
 
