@@ -423,6 +423,8 @@ export default function ScanAnswerSheetsPage() {
         uncertainFields: result.uncertainFields || [],
         fieldStatus: result.fieldStatus || {},
         fieldCrops: result.fieldCrops || {},
+        fieldDiagnostics: result.fieldDiagnostics || {},
+        rawGeminiText: result.rawGeminiText || '',
         rosterSuggestion: result.rosterSuggestion || null,
         regionAEngine: result.regionAEngine,
         regionBEngine: result.regionBEngine,
@@ -1052,12 +1054,50 @@ export default function ScanAnswerSheetsPage() {
               ].map(([k, lbl]) =>
                 ocrMeta.fieldCrops[k] ? (
                   <div key={k} className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900">
-                    <div className="text-[10px] text-slate-500 mb-1">{lbl}</div>
+                    <div className="flex items-center justify-between text-[10px] text-slate-500 mb-1">
+                      <span>{lbl}</span>
+                      {ocrMeta.fieldDiagnostics?.[k] && (
+                        <span>{ocrMeta.fieldDiagnostics[k].confidence}%</span>
+                      )}
+                    </div>
                     <img src={ocrMeta.fieldCrops[k]} alt={lbl} className="w-full h-7 object-contain bg-white rounded" />
                   </div>
                 ) : null
               )}
             </div>
+          )}
+
+          {ocrMeta?.fieldDiagnostics && Object.keys(ocrMeta.fieldDiagnostics).length > 0 && (
+            <details className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 p-2.5 text-[11px]">
+              <summary className="cursor-pointer font-semibold text-slate-600 dark:text-slate-300">
+                Region A OCR Diagnostics (Raw vs Parsed vs Form State)
+              </summary>
+              <div className="mt-2 space-y-1 font-mono-code text-[10px] text-slate-600 dark:text-slate-300">
+                {[
+                  ['participantName', participantName],
+                  ['registerNumber', registerNumber],
+                  ['college', college],
+                  ['department', department],
+                ].map(([key, formVal]) => {
+                  const d = ocrMeta.fieldDiagnostics[key] || {};
+                  return (
+                    <div key={key} className="flex flex-wrap gap-2 border-b border-slate-200/60 dark:border-slate-800 pb-1">
+                      <span className="font-bold">{key}:</span>
+                      <span>raw=&quot;{d.rawValue || ''}&quot;</span>
+                      <span>parsed=&quot;{d.parsedValue || ''}&quot;</span>
+                      <span>conf={d.confidence ?? 0}%</span>
+                      <span>form=&quot;{formVal || ''}&quot;</span>
+                      <span>({d.reason || 'n/a'})</span>
+                    </div>
+                  );
+                })}
+                {ocrMeta.rawGeminiText && (
+                  <div className="pt-1 text-slate-500 break-all">
+                    rawGemini: {ocrMeta.rawGeminiText}
+                  </div>
+                )}
+              </div>
+            </details>
           )}
 
           {(ocrMeta?.uncertainFields?.length > 0 || (ocrMeta && ocrMeta.headerConfidence < 65)) && (

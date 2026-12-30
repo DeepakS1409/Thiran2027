@@ -144,9 +144,11 @@ router.post('/handwriting', requireAuth, requireRole('SUPER_ADMIN', 'STAFF'), as
       'Each image is ONLY the write-in box for the specified field key.',
       'Read ONLY the handwritten text entered by the participant.',
       'Ignore any printed labels, colons, headings, or horizontal underlines.',
+      'For registerNumber, preserve every digit and letter in exact left-to-right order (including leading zeros; distinguish 0/O, 1/7, 2/Z, 5/S, 6/G, 8/B carefully).',
+      'For college and department, preserve short abbreviations verbatim (such as SECE, IT, CSE, ECE).',
       'If a box is blank or unreadable, return empty string "" with confidence 0.',
       'Never invent or guess missing characters.',
-      `Return ONLY valid JSON matching: {"fields": { "<key>": { "value": string, "confidence": number (0-100) } }} for keys: ${fieldOrder.map((f) => f.key).join(', ')}.`,
+      `Return ONLY valid JSON matching: {"fields": { "<key>": { "value": string, "confidence": integer 0-100 } }} for keys: ${fieldOrder.map((f) => f.key).join(', ')}.`,
     ].join(' ');
 
     const primaryModel = (process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODELS[0]).replace(/^models\//, '').trim();
@@ -211,11 +213,16 @@ router.post('/handwriting', requireAuth, requireRole('SUPER_ADMIN', 'STAFF'), as
     const normalizedFields = {};
     for (const { key } of fieldOrder) {
       const entry = parsedJson.fields[key] || {};
+      const rawConf = Number(entry.confidence);
+      const scaledConf =
+        Number.isFinite(rawConf)
+          ? rawConf > 0 && rawConf <= 1
+            ? Math.round(rawConf * 100)
+            : Math.max(0, Math.min(100, Math.round(rawConf)))
+          : 0;
       normalizedFields[key] = {
         value: typeof entry.value === 'string' ? entry.value.trim() : '',
-        confidence: Number.isFinite(Number(entry.confidence))
-          ? Math.max(0, Math.min(100, Math.round(Number(entry.confidence))))
-          : 0,
+        confidence: scaledConf,
       };
     }
 
@@ -224,6 +231,7 @@ router.post('/handwriting', requireAuth, requireRole('SUPER_ADMIN', 'STAFF'), as
       fallback: false,
       model: attempt.model,
       fields: normalizedFields,
+      rawResponseText: text.slice(0, 1000),
     });
   } catch (err) {
     return res.json({

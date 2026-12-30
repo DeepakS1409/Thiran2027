@@ -380,7 +380,6 @@ const STATIC_TEMPLATE_PHRASES = [
   'write digits',
   'do not overwrite',
   'scoring',
-  'sece',
 ];
 
 function normalizeForLabelCheck(str) {
@@ -438,38 +437,41 @@ export function sanitizeAndValidateFieldValue(
   // Trim leading/trailing punctuation and underline artifacts
   cleaned = cleaned.replace(/^[:\-_.\s]+|[:\-_.\s]+$/g, '').trim();
 
+  const rawConf = Number(confidence || 0);
+  const normConf = rawConf > 0 && rawConf <= 1 ? Math.round(rawConf * 100) : Math.round(rawConf);
+
   if (!cleaned || isPrintedLabelOrTemplateText(cleaned, fieldSchemas)) {
-    return { value: '', confidence: 0, empty: !cleaned, needsReview: false };
+    return { value: '', rawValue: String(rawText || '').trim(), confidence: 0, empty: !cleaned, needsReview: false };
   }
 
   if (/question\s*id|thiran[-_\s]?r[12]/i.test(cleaned)) {
-    return { value: '', confidence: 0, empty: false, needsReview: false };
+    return { value: '', rawValue: String(rawText || '').trim(), confidence: 0, empty: false, needsReview: false };
   }
 
-  if (confidence < minConfidence) {
-    return { value: '', confidence, empty: false, needsReview: true, reason: 'low_confidence' };
+  if (normConf < minConfidence) {
+    return { value: '', rawValue: cleaned, confidence: normConf, empty: false, needsReview: true, reason: 'low_confidence' };
   }
 
   if (fieldSchema.type === 'registerNumber') {
     const reg = cleaned.replace(/\s+/g, '').toUpperCase();
     if (!/^[A-Z0-9][A-Z0-9\-/]{0,17}$/.test(reg) || isPrintedLabelOrTemplateText(reg, fieldSchemas)) {
-      return { value: '', confidence, empty: false, needsReview: true, reason: 'invalid_format' };
+      return { value: '', rawValue: cleaned, confidence: normConf, empty: false, needsReview: true, reason: 'invalid_format' };
     }
-    return { value: reg, confidence, empty: false, needsReview: false };
+    return { value: reg, rawValue: String(rawText || '').trim(), confidence: normConf, empty: false, needsReview: false };
   }
 
   if (fieldSchema.type === 'name') {
     if (!/[A-Za-z].*[A-Za-z]/.test(cleaned) || cleaned.length < 2 || cleaned.length > 55) {
-      return { value: '', confidence, empty: false, needsReview: true, reason: 'invalid_format' };
+      return { value: '', rawValue: cleaned, confidence: normConf, empty: false, needsReview: true, reason: 'invalid_format' };
     }
-    return { value: cleaned, confidence, empty: false, needsReview: false };
+    return { value: cleaned, rawValue: String(rawText || '').trim(), confidence: normConf, empty: false, needsReview: false };
   }
 
   // Generic text field (college, department, year, class, etc.)
   if (!/[A-Za-z0-9]/.test(cleaned) || cleaned.length > 75) {
-    return { value: '', confidence, empty: false, needsReview: true, reason: 'invalid_format' };
+    return { value: '', rawValue: cleaned, confidence: normConf, empty: false, needsReview: true, reason: 'invalid_format' };
   }
-  return { value: cleaned, confidence, empty: false, needsReview: false };
+  return { value: cleaned, rawValue: String(rawText || '').trim(), confidence: normConf, empty: false, needsReview: false };
 }
 
 export function computeA4Transform({ width, height, paperDetected, gridBox, gridCorners = null }) {
@@ -666,7 +668,7 @@ export function prepareFieldBoxGrayscaleForVision(processedCanvas, boxMm, transf
     if (bin[i]) darkCount++;
   }
   const inkRatio = darkCount / (sw * sh);
-  if (darkCount < 18 || inkRatio < 0.004) {
+  if (darkCount < 12 || inkRatio < 0.0008) {
     return { empty: true, canvas: null, dataUrl: '' };
   }
 
@@ -978,10 +980,12 @@ export async function analyzeAnswerSheet({
     const fieldValues = {};
     const fieldStatus = {};
     const fieldCrops = {};
+    const fieldDiagnostics = {};
     const uncertainFields = [];
     let regionAEngine = 'offline-tesseract';
     let geminiQuotaExhausted = false;
     let geminiNotice = '';
+    let rawGeminiText = '';
     let rosterSuggestion = null;
 
     if (transform) {
@@ -1010,6 +1014,7 @@ export async function analyzeAnswerSheet({
           const onlineRes = await recognizeHandwritingOnline(onlinePayload);
           if (onlineRes?.ok && onlineRes.fields) {
             onlineFields = onlineRes.fields;
+            rawGeminiText = onlineRes.rawResponseText || '';
             regionAEngine = `gemini (${onlineRes.model || 'gemini-3.5-flash-lite'})`;
           } else {
             geminiQuotaExhausted = Boolean(onlineRes?.quotaExhausted);
@@ -1021,7 +1026,7 @@ export async function analyzeAnswerSheet({
       }
 
       if (!onlineFields && onlinePayload.length > 0) {
-        onProgress('Region A: Running offline handwriting OCR + roster match...');
+        onProgress('Region A: Running offline handwriting OCR...');
         await worker.setParameters({
           tessedit_char_whitelist: '',
           tessedit_pageseg_mode: PSM.SINGLE_LINE,
@@ -1032,15 +1037,25 @@ export async function analyzeAnswerSheet({
         const box = preparedBoxes.get(field.key);
         if (!box || box.empty || !box.canvas) {
           fieldValues[field.key] = '';
-          fieldStatus[field.key] = { value: '', confidence: 0, empty: true, needsReview: false };
+          fieldStatus[field.key] = { value: '', rawValue: '', confidence: 0, empty: true, needsReview: false };
+          fieldDiagnostics[field.key] = {
+            source: 'empty-box',
+            rawValue: '',
+            parsedValue: '',
+            confidence: 0,
+            needsReview: false,
+            reason: 'no_ink_detected',
+          };
           continue;
         }
 
         let rawText = '';
         let conf = 0;
+        let source = 'offline-tesseract';
         if (onlineFields && onlineFields[field.key]) {
           rawText = onlineFields[field.key].value || '';
           conf = Number(onlineFields[field.key].confidence || 0);
+          source = regionAEngine;
         } else {
           const fieldRes = await worker.recognize(box.canvas);
           rawText = fieldRes.data.text || '';
@@ -1050,6 +1065,14 @@ export async function analyzeAnswerSheet({
         const validated = sanitizeAndValidateFieldValue(rawText, field, conf, 55, fieldSchemas);
         fieldValues[field.key] = validated.value;
         fieldStatus[field.key] = validated;
+        fieldDiagnostics[field.key] = {
+          source,
+          rawValue: String(rawText || '').trim(),
+          parsedValue: validated.value,
+          confidence: validated.confidence,
+          needsReview: Boolean(validated.needsReview),
+          reason: validated.reason || (validated.value ? 'ok' : 'empty_or_filtered'),
+        };
         if (validated.needsReview) {
           uncertainFields.push(field.key);
         }
@@ -1229,6 +1252,8 @@ export async function analyzeAnswerSheet({
       fieldValues,
       fieldStatus,
       fieldCrops,
+      fieldDiagnostics,
+      rawGeminiText,
       rosterSuggestion,
       uncertainFields,
       headerConfidence,

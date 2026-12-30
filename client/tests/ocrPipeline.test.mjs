@@ -96,6 +96,7 @@ const {
   computeRegionABounds,
   validateScanStructure,
   matchParticipantRoster,
+  prepareFieldBoxGrayscaleForVision,
 } = await import('../src/utils/ocrProcessor.js');
 const { prepareCellTensor28x28, classifyDigitCNN } = await import('../src/utils/digitCnn.js');
 const fs = await import('node:fs');
@@ -350,5 +351,27 @@ const tiltedTf = computeA4Transform({
 const namePt = tiltedTf.mmToPoint(52.5, 50.8);
 assert.ok(namePt.x > 200 && namePt.x < 350);
 assert.ok(namePt.y > 200 && namePt.y < 300);
+
+// 10. Regression: SECE (college) & IT (department) must NOT be filtered or dropped as empty
+assert.equal(isPrintedLabelOrTemplateText('SECE', PARTICIPANT_FIELD_SCHEMAS), false);
+assert.equal(
+  sanitizeAndValidateFieldValue('SECE', PARTICIPANT_FIELD_SCHEMAS[2], 0.95, 55, PARTICIPANT_FIELD_SCHEMAS).value,
+  'SECE'
+);
+assert.equal(
+  sanitizeAndValidateFieldValue('IT', PARTICIPANT_FIELD_SCHEMAS[3], 92, 55, PARTICIPANT_FIELD_SCHEMAS).value,
+  'IT'
+);
+
+// Small 2-letter "IT" inside wide department box (42.5..120.5mm = ~390x52px) must not be skipped
+const deptCanvas = makeMockCanvas(1050, 1485, (x, y) => {
+  // Draw small 'IT' (~24 dark pixels) inside department box (x~230..250, y~360..375)
+  if ((x >= 230 && x <= 231 && y >= 360 && y <= 372) || (x >= 242 && x <= 243 && y >= 360 && y <= 372)) {
+    return 20;
+  }
+  return 250;
+});
+const deptBox = prepareFieldBoxGrayscaleForVision(deptCanvas, PARTICIPANT_FIELD_SCHEMAS[3].valueBoxMm, tf);
+assert.equal(deptBox.empty, false, 'Short "IT" inside wide department box must not be treated as empty');
 
 console.log(`✓ In-browser ONNX Digit CNN (1 & 7 in ${cnnMs}ms) and offline roster fuzzy match verified`);
