@@ -83,7 +83,7 @@ router.get('/', requireAuth, async (req, res) => {
   try {
     const { round, status } = req.query;
     const query = {};
-    if (round === '1' || round === '2') query.round = Number(round);
+    if (round === '1' || round === '2' || round === '3') query.round = Number(round);
     if (status) query.status = status;
 
     const submissions = await dal.submissions.find(query, { sort: { createdAt: -1 } });
@@ -165,8 +165,15 @@ router.post('/', requireAuth, async (req, res) => {
       });
     }
 
-    // Ensure participant record exists or create one automatically
+    // Ensure participant record exists or create one automatically (Round 3 requires qualified tie participant)
     let participant = await dal.participants.findOne({ registerNumber: reg });
+    if (question.round === 3) {
+      if (!participant || participant.isEligible === false || !participant.qualifiedForRound3) {
+        return res.status(403).json({
+          error: `Participant ${reg} is not qualified for Round 3 tie resolution.`,
+        });
+      }
+    }
     if (!participant) {
       participant = await dal.participants.create({
         name: String(participantName).trim(),

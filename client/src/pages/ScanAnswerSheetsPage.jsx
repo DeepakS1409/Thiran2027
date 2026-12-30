@@ -23,7 +23,7 @@ import SudokuGrid from '../components/SudokuGrid';
 const EMPTY_GRID = Array.from({ length: 9 }, () => Array(9).fill(0));
 const FULL_CONF = Array.from({ length: 9 }, () => Array(9).fill(100));
 
-export default function ScanAnswerSheetsPage() {
+export default function ScanAnswerSheetsPage({ presetScanTarget = null }) {
   const toast = useToast();
   const videoRef = useRef(null);
   const streamRef = useRef(null);
@@ -158,6 +158,16 @@ export default function ScanAnswerSheetsPage() {
       stopCamera();
     };
   }, []);
+
+  useEffect(() => {
+    if (!presetScanTarget) return;
+    if (presetScanTarget.questionId) setQuestionId(presetScanTarget.questionId);
+    if (presetScanTarget.registerNumber) setRegisterNumber(presetScanTarget.registerNumber);
+    if (presetScanTarget.participantName) setParticipantName(presetScanTarget.participantName);
+    if (presetScanTarget.college) setCollege(presetScanTarget.college);
+    if (presetScanTarget.department) setDepartment(presetScanTarget.department);
+    if (presetScanTarget.mobileNumber !== undefined) setMobileNumber(presetScanTarget.mobileNumber || '');
+  }, [presetScanTarget]);
 
   useEffect(() => {
     const q = questions.find((item) => item.questionId === questionId) || null;
@@ -395,6 +405,7 @@ export default function ScanAnswerSheetsPage() {
         return;
       }
 
+      const skipRegionAOcr = Boolean(presetScanTarget?.skipRegionAOcr) || /^THIRAN-R3-/i.test(questionId);
       const result = await analyzeAnswerSheet({
         processedCanvas: pre.canvas,
         rectifiedGridCanvas: pre.rectifiedGridCanvas,
@@ -406,17 +417,20 @@ export default function ScanAnswerSheetsPage() {
         gridValid: pre.gridValid,
         gridReason: pre.gridReason,
         givenPuzzle: selectedQuestion?.puzzle || null,
-        recognizeHandwritingOnline: (fields) => api.post('/ocr/handwriting', { fields }),
+        recognizeHandwritingOnline: skipRegionAOcr ? null : (fields) => api.post('/ocr/handwriting', { fields }),
         participants,
+        skipRegionAOcr,
         onProgress: setOcrStatus,
       });
 
-      if (result.detectedQuestionId) setQuestionId(result.detectedQuestionId);
-      setRegisterNumber(result.detectedRegNo || '');
-      setParticipantName(result.detectedName || '');
-      setCollege(result.detectedCollege || '');
-      setDepartment(result.detectedDepartment || '');
-      setMobileNumber(result.detectedMobileNumber || '');
+      if (!skipRegionAOcr) {
+        if (result.detectedQuestionId) setQuestionId(result.detectedQuestionId);
+        setRegisterNumber(result.detectedRegNo || '');
+        setParticipantName(result.detectedName || '');
+        setCollege(result.detectedCollege || '');
+        setDepartment(result.detectedDepartment || '');
+        setMobileNumber(result.detectedMobileNumber || '');
+      }
 
       setOcrMeta({
         qrDecoded: result.qrDecoded,

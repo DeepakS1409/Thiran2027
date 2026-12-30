@@ -116,8 +116,8 @@ function generatePuzzle(round = 1) {
   const solution = generateFullBoard();
   const puzzle = cloneBoard(solution);
 
-  const minClues = round === 1 ? 38 : 28;
-  const maxClues = round === 1 ? 44 : 34;
+  const minClues = round === 1 ? 38 : round === 2 ? 28 : 24;
+  const maxClues = round === 1 ? 44 : round === 2 ? 34 : 30;
   const targetClues = minClues + Math.floor(Math.random() * (maxClues - minClues + 1));
 
   const positions = shuffleArray(Array.from({ length: 81 }, (_, i) => i));
@@ -142,7 +142,7 @@ function generatePuzzle(round = 1) {
     solution,
     clueCount: clues,
     hash: hashPuzzle(puzzle),
-    difficulty: round === 1 ? 'Easy' : 'Medium',
+    difficulty: round === 1 ? 'Easy' : round === 2 ? 'Medium' : 'Hard',
   };
 }
 

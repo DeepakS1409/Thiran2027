@@ -23,6 +23,7 @@ import {
   ShieldCheck,
   UserCog,
   QrCode,
+  Award,
 } from 'lucide-react';
 import { useTheme } from '../context/ThemeContext';
 import { useAuth } from '../context/AuthContext';
@@ -32,6 +33,7 @@ export const NAV_ITEMS = [
   { id: 'control', label: 'Competition Control', icon: Radio },
   { id: 'round1', label: 'Round 1 – Easy Sudoku', icon: Grid3X3 },
   { id: 'round2', label: 'Round 2 – Medium Sudoku', icon: Layers },
+  { id: 'round3', label: 'Round 3 – Tie Breaker', icon: Award },
   { id: 'question-bank', label: 'Question Bank', icon: Database },
   { id: 'generate', label: 'Generate Questions', icon: Sparkles },
   { id: 'print', label: 'Print Question Papers', icon: Printer },

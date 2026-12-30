@@ -20,7 +20,7 @@ const participantSchema = new mongoose.Schema({
   registerNumber: { type: String, required: true, unique: true, uppercase: true, trim: true },
   college: { type: String, required: true, trim: true },
   department: { type: String, required: true, trim: true },
-  roundAssigned: { type: Number, enum: [1, 2], default: 1 },
+  roundAssigned: { type: Number, enum: [1, 2, 3], default: 1 },
   isEligible: { type: Boolean, default: true },
   qualifiedForRound2: { type: Boolean, default: false },
   round2SelectionReason: { type: String, default: '' },
@@ -43,8 +43,8 @@ const participantSchema = new mongoose.Schema({
 
 const questionSchema = new mongoose.Schema({
   questionId: { type: String, required: true, unique: true, index: true },
-  round: { type: Number, enum: [1, 2], required: true, index: true },
-  difficulty: { type: String, enum: ['Easy', 'Medium'], required: true },
+  round: { type: Number, enum: [1, 2, 3], required: true, index: true },
+  difficulty: { type: String, enum: ['Easy', 'Medium', 'Hard'], required: true },
   clueCount: { type: Number, required: true },
   puzzle: { type: [[Number]], required: true },
   hash: { type: String, required: true, unique: true },
@@ -55,7 +55,7 @@ const questionSchema = new mongoose.Schema({
 // Stored in separate collection `answer_keys` and never exposed to participant APIs/PDFs
 const answerKeySchema = new mongoose.Schema({
   questionId: { type: String, required: true, unique: true, index: true },
-  round: { type: Number, enum: [1, 2], required: true },
+  round: { type: Number, enum: [1, 2, 3], required: true },
   solution: { type: [[Number]], required: true },
   createdAt: { type: Date, default: Date.now },
 });
@@ -68,7 +68,7 @@ const submissionSchema = new mongoose.Schema({
   department: { type: String, default: '' },
   mobileNumber: { type: String, trim: true, default: '' },
   questionId: { type: String, required: true, index: true },
-  round: { type: Number, enum: [1, 2], required: true },
+  round: { type: Number, enum: [1, 2, 3], required: true },
   recognizedGrid: { type: [[Number]], required: true },
   confidenceGrid: { type: [[Number]], default: () => Array.from({ length: 9 }, () => Array(9).fill(100)) },
   lowConfidenceCells: { type: [{ row: Number, col: Number, confidence: Number }], default: [] },
@@ -93,7 +93,7 @@ const evaluationSchema = new mongoose.Schema({
   department: { type: String, default: '' },
   mobileNumber: { type: String, trim: true, default: '' },
   questionId: { type: String, required: true },
-  round: { type: Number, enum: [1, 2], required: true, index: true },
+  round: { type: Number, enum: [1, 2, 3], required: true, index: true },
   totalFilled: { type: Number, required: true },
   correctCells: { type: Number, required: true },
   incorrectCells: { type: Number, required: true },
@@ -125,6 +125,7 @@ const competitionSettingsSchema = new mongoose.Schema({
   lowConfidenceThreshold: { type: Number, default: 70 },
   round1TargetCount: { type: Number, default: 250 },
   round2TargetCount: { type: Number, default: 150 },
+  round3TargetCount: { type: Number, default: 10 },
   round2SelectionTarget: { type: Number, default: 75 },
   winnerSelectionTarget: { type: Number, default: 3 },
   superAdminMigrationStatus: {
@@ -150,7 +151,7 @@ const auditLogSchema = new mongoose.Schema({
 
 const competitionSessionSchema = new mongoose.Schema({
   title: { type: String, required: true, trim: true },
-  round: { type: Number, enum: [1, 2], required: true },
+  round: { type: Number, enum: [1, 2, 3], required: true },
   scheduledDate: { type: String, required: true },
   scheduledTime: { type: String, required: true },
   durationMinutes: { type: Number, default: 45 },
@@ -169,8 +170,9 @@ const paperAssignmentSchema = new mongoose.Schema({
   participantName: { type: String, required: true },
   college: { type: String, default: '' },
   department: { type: String, default: '' },
-  round: { type: Number, enum: [1, 2], required: true },
+  round: { type: Number, enum: [1, 2, 3], required: true },
   questionId: { type: String, required: true },
+  assignedBy: { type: String, default: '' },
   printed: { type: Boolean, default: false },
   distributed: { type: Boolean, default: false },
   present: { type: Boolean, default: false },

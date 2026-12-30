@@ -9,7 +9,7 @@ router.get('/', requireAuth, async (req, res) => {
   try {
     const { round, search } = req.query;
     let items = await dal.paperAssignments.find({}, { sort: { assignedAt: -1 } });
-    if (round === '1' || round === '2') {
+    if (round === '1' || round === '2' || round === '3') {
       items = items.filter((a) => Number(a.round) === Number(round));
     }
     if (search) {
@@ -33,8 +33,8 @@ router.post('/assign', requireAuth, async (req, res) => {
     const round = Number(req.body?.round);
     const { participantId, questionId } = req.body || {};
 
-    if (round !== 1 && round !== 2) {
-      return res.status(400).json({ error: 'Round must be 1 or 2.' });
+    if (round !== 1 && round !== 2 && round !== 3) {
+      return res.status(400).json({ error: 'Round must be 1, 2, or 3.' });
     }
 
     const existingAssignments = await dal.paperAssignments.find({ round });
@@ -54,6 +54,11 @@ router.post('/assign', requireAuth, async (req, res) => {
           error: `${participant.name} (${participant.registerNumber}) is not qualified for Round 2.`,
         });
       }
+      if (round === 3 && (participant.isEligible === false || !participant.qualifiedForRound3)) {
+        return res.status(403).json({
+          error: `${participant.name} (${participant.registerNumber}) is not qualified for Round 3 tie resolution.`,
+        });
+      }
       const question = await dal.questions.findOne({ questionId, round });
       if (!question) return res.status(404).json({ error: `Question ${questionId} not found in Round ${round}.` });
 
@@ -68,6 +73,7 @@ router.post('/assign', requireAuth, async (req, res) => {
         printed: false,
         distributed: false,
         present: false,
+        assignedBy: req.admin.email,
         assignedAt: new Date().toISOString(),
       });
       return res.status(201).json({ assignedCount: 1, assignments: [created] });
@@ -77,7 +83,9 @@ router.post('/assign', requireAuth, async (req, res) => {
     const allParticipants = await dal.participants.find({});
     const eligible = allParticipants.filter((p) => {
       if (assignedParticipantIds.has(p._id)) return false;
+      if (p.isEligible === false) return false;
       if (round === 2) return Boolean(p.qualifiedForRound2);
+      if (round === 3) return Boolean(p.qualifiedForRound3);
       return true;
     });
 

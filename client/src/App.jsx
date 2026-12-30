@@ -8,6 +8,7 @@ import QrScannerModal from './components/QrScannerModal';
 import LoginPage from './pages/LoginPage';
 import DashboardPage from './pages/DashboardPage';
 import QuestionBankPage from './pages/QuestionBankPage';
+import Round3Page from './pages/Round3Page';
 import GenerateQuestionsPage from './pages/GenerateQuestionsPage';
 import PrintPapersPage from './pages/PrintPapersPage';
 import ScanAnswerSheetsPage from './pages/ScanAnswerSheetsPage';
@@ -26,6 +27,7 @@ function AppShell() {
   const toast = useToast();
   const [activePage, setActivePage] = useState('dashboard');
   const [participantDetails, setParticipantDetails] = useState(null);
+  const [presetScanTarget, setPresetScanTarget] = useState(null);
   const [qrOpen, setQrOpen] = useState(false);
   const [qrBusy, setQrBusy] = useState(false);
   const [qrError, setQrError] = useState('');
@@ -118,6 +120,15 @@ function AppShell() {
         return <QuestionBankPage fixedRound={1} onNavigate={handleNavigate} />;
       case 'round2':
         return <QuestionBankPage fixedRound={2} onNavigate={handleNavigate} />;
+      case 'round3':
+        return (
+          <Round3Page
+            onOpenRound3Scanner={(target) => {
+              setPresetScanTarget(target);
+              setActivePage('scan');
+            }}
+          />
+        );
       case 'question-bank':
         return <QuestionBankPage onNavigate={handleNavigate} />;
       case 'generate':
@@ -125,7 +136,7 @@ function AppShell() {
       case 'print':
         return <PrintPapersPage />;
       case 'scan':
-        return <ScanAnswerSheetsPage />;
+        return <ScanAnswerSheetsPage presetScanTarget={presetScanTarget} />;
       case 'verification':
         return <VerificationCenterPage />;
       case 'participants':

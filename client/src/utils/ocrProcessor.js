@@ -958,6 +958,7 @@ export async function analyzeAnswerSheet({
   fieldSchemas = PARTICIPANT_FIELD_SCHEMAS,
   recognizeHandwritingOnline = null,
   participants = [],
+  skipRegionAOcr = false,
   onProgress = () => {},
 }) {
   const has10Boundaries =
@@ -975,63 +976,27 @@ export async function analyzeAnswerSheet({
     );
   }
 
-  onProgress('Decoding QR code & initializing OCR...');
+  onProgress('Decoding QR code...');
   const qrResult = decodeSheetQR(processedCanvas);
 
-  const worker = await createWorker('eng');
+  let worker = null;
+  const ensureTesseractWorker = async () => {
+    if (!worker) worker = await createWorker('eng');
+    return worker;
+  };
 
   try {
-    // REGION A: Participant Details & Question ID strictly ABOVE the Sudoku grid
-    onProgress('Region A: Extracting Question ID & participant details above grid...');
-    const regionA = computeRegionABounds({
-      width: processedCanvas.width,
-      height: processedCanvas.height,
-      paperDetected,
-      gridBox,
-    });
-    const headerCanvas = document.createElement('canvas');
-    headerCanvas.width = regionA.width;
-    headerCanvas.height = regionA.height;
-    headerCanvas
-      .getContext('2d')
-      .drawImage(
-        processedCanvas,
-        regionA.x,
-        regionA.y,
-        regionA.width,
-        regionA.height,
-        0,
-        0,
-        regionA.width,
-        regionA.height
-      );
-
-    const headerRes = await worker.recognize(headerCanvas);
-    const headerText = headerRes.data.text || '';
-    const headerConfidence = Math.round(headerRes.data.confidence || 0);
-
-    const qMatch = headerText.match(/THIRAN[-_\s]?R([12])[-_\s]?(\d{3})/i);
-    const ocrQuestionId = qMatch ? `THIRAN-R${qMatch[1]}-${qMatch[2]}` : '';
-    const detectedQuestionId = qrResult?.questionId || ocrQuestionId;
-
-    const roundMatch = headerText.match(/ROUND\s*([12])/i);
-    const detectedRound = qrResult?.round || (roundMatch ? Number(roundMatch[1]) : null);
-
-    // 1b. Template-guided value-region cropping for all configured participant fields
-    const transform = computeA4Transform({
-      width: processedCanvas.width,
-      height: processedCanvas.height,
-      paperDetected,
-      gridBox,
-      gridCorners,
-    });
+    let headerText = '';
+    let headerConfidence = 100;
+    let detectedQuestionId = qrResult?.questionId || '';
+    let detectedRound = qrResult?.round || null;
 
     const fieldValues = {};
     const fieldStatus = {};
     const fieldCrops = {};
     const fieldDiagnostics = {};
     const uncertainFields = [];
-    let regionAEngine = 'Tesseract Fallback';
+    let regionAEngine = skipRegionAOcr ? 'Skipped (Round 3 Assigned)' : 'Tesseract Fallback';
     let regionAModel = '';
     let geminiQuotaExhausted = false;
     let geminiErrorType = '';
@@ -1039,7 +1004,57 @@ export async function analyzeAnswerSheet({
     let rawGeminiText = '';
     let rosterSuggestion = null;
 
-    if (transform) {
+    if (!skipRegionAOcr) {
+      // REGION A: Participant Details & Question ID strictly ABOVE the Sudoku grid
+      onProgress('Region A: Extracting Question ID & participant details above grid...');
+      const regionA = computeRegionABounds({
+        width: processedCanvas.width,
+        height: processedCanvas.height,
+        paperDetected,
+        gridBox,
+      });
+      const headerCanvas = document.createElement('canvas');
+      headerCanvas.width = regionA.width;
+      headerCanvas.height = regionA.height;
+      headerCanvas
+        .getContext('2d')
+        .drawImage(
+          processedCanvas,
+          regionA.x,
+          regionA.y,
+          regionA.width,
+          regionA.height,
+          0,
+          0,
+          regionA.width,
+          regionA.height
+        );
+
+      const tWorker = await ensureTesseractWorker();
+      const headerRes = await tWorker.recognize(headerCanvas);
+      headerText = headerRes.data.text || '';
+      headerConfidence = Math.round(headerRes.data.confidence || 0);
+
+      const qMatch = headerText.match(/THIRAN[-_\s]?R([123])[-_\s]?(\d{3})/i);
+      const ocrQuestionId = qMatch ? `THIRAN-R${qMatch[1]}-${qMatch[2]}` : '';
+      detectedQuestionId = qrResult?.questionId || ocrQuestionId;
+
+      const roundMatch = headerText.match(/ROUND\s*([123])/i);
+      detectedRound = qrResult?.round || (roundMatch ? Number(roundMatch[1]) : null);
+    }
+
+    // 1b. Template-guided value-region cropping for all configured participant fields (skipped in Round 3)
+    const transform = skipRegionAOcr
+      ? null
+      : computeA4Transform({
+          width: processedCanvas.width,
+          height: processedCanvas.height,
+          paperDetected,
+          gridBox,
+          gridCorners,
+        });
+
+    if (!skipRegionAOcr && transform) {
       const preparedBoxes = new Map();
       const onlinePayload = [];
 
@@ -1100,7 +1115,8 @@ export async function analyzeAnswerSheet({
 
       if (!onlineFields && onlinePayload.length > 0) {
         onProgress('Region A: Running Tesseract Fallback + Roster Match...');
-        await worker.setParameters({
+        const tWorker = await ensureTesseractWorker();
+        await tWorker.setParameters({
           tessedit_char_whitelist: '',
           tessedit_pageseg_mode: PSM.SINGLE_LINE,
         });
@@ -1130,7 +1146,8 @@ export async function analyzeAnswerSheet({
           conf = Number(onlineFields[field.key].confidence || 0);
           source = regionAEngine;
         } else {
-          const fieldRes = await worker.recognize(box.canvas);
+          const tWorker = await ensureTesseractWorker();
+          const fieldRes = await tWorker.recognize(box.canvas);
           rawText = fieldRes.data.text || '';
           conf = Math.round(fieldRes.data.confidence || 0);
         }
@@ -1157,7 +1174,7 @@ export async function analyzeAnswerSheet({
           rosterSuggestion = rosterMatch.participant;
         }
       }
-    } else {
+    } else if (!skipRegionAOcr) {
       const fallback = parseHeaderFieldsFallback(headerText, fieldSchemas);
       for (const field of fieldSchemas) {
         const val = fallback[field.key] || '';
@@ -1233,7 +1250,8 @@ export async function analyzeAnswerSheet({
     }
 
     if (useTesseractFallback) {
-      await worker.setParameters({
+      const tWorker = await ensureTesseractWorker();
+      await tWorker.setParameters({
         tessedit_char_whitelist: '123456789',
         tessedit_pageseg_mode: PSM.SINGLE_CHAR,
       });
@@ -1268,7 +1286,7 @@ export async function analyzeAnswerSheet({
             continue;
           }
 
-          const res = await worker.recognize(prepared.cellCanvas);
+          const res = await tWorker.recognize(prepared.cellCanvas);
           const digitStr = (res.data.text || '').replace(/[^1-9]/g, '');
           if (digitStr.length === 1) {
             recognizedGrid[r][c] = parseInt(digitStr[0], 10);
@@ -1284,12 +1302,12 @@ export async function analyzeAnswerSheet({
 
       if (retryCells.length > 0) {
         onProgress(`Re-checking ${retryCells.length} cell(s) with alternate OCR mode...`);
-        await worker.setParameters({
+        await tWorker.setParameters({
           tessedit_char_whitelist: '123456789',
           tessedit_pageseg_mode: PSM.SINGLE_WORD,
         });
         for (const item of retryCells) {
-          const res = await worker.recognize(item.cellCanvas);
+          const res = await tWorker.recognize(item.cellCanvas);
           const digitStr = (res.data.text || '').replace(/[^1-9]/g, '');
           if (digitStr.length === 1) {
             recognizedGrid[item.r][item.c] = parseInt(digitStr[0], 10);
@@ -1344,6 +1362,6 @@ export async function analyzeAnswerSheet({
       geminiNotice,
     };
   } finally {
-    await worker.terminate();
+    if (worker) await worker.terminate();
   }
 }

@@ -99,6 +99,21 @@ router.post('/evaluate/:submissionId', requireAuth, async (req, res) => {
       { $set: { status: 'evaluated' } }
     );
 
+    if (Number(submission.round) === 3) {
+      await dal.participants.findOneAndUpdate(
+        { registerNumber: submission.registerNumber },
+        { $set: { round3Score: score } }
+      );
+      const [r2Evals, allParts, settingsDoc] = await Promise.all([
+        dal.evaluations.find({ round: 2 }),
+        dal.participants.find({}),
+        dal.settings.findOne({ key: 'default' }),
+      ]);
+      const winnerTarget = Number(settingsDoc?.winnerSelectionTarget || 3);
+      const winRes = computeWinnerSelection(r2Evals, allParts, winnerTarget);
+      await persistWinnerSelectionResult(winRes, allParts);
+    }
+
     await dal.auditLogs.create({
       action: 'EVALUATE_SUBMISSION',
       entityType: 'evaluation',
@@ -126,7 +141,7 @@ router.get('/leaderboard', requireAuth, async (req, res) => {
     const { round, search } = req.query;
     let items = await dal.evaluations.find({});
 
-    if (round === '1' || round === '2') {
+    if (round === '1' || round === '2' || round === '3') {
       items = items.filter((e) => Number(e.round) === Number(round));
     }
 
@@ -408,6 +423,9 @@ router.put('/round3-ties/:participantId/resolve', requireAuth, async (req, res) 
       patch.round3Score = round3Score === null || round3Score === '' ? null : Number(round3Score);
     }
     if (manualWinnerRank !== undefined) {
+      if (req.admin.role !== 'SUPER_ADMIN') {
+        return res.status(403).json({ error: 'Only SUPER_ADMIN can make manual winner decisions.' });
+      }
       patch.manualWinnerRank =
         manualWinnerRank === null || manualWinnerRank === '' ? null : Number(manualWinnerRank);
     }

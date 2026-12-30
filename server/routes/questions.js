@@ -9,17 +9,21 @@ const router = express.Router();
 router.get('/stats', requireAuth, async (req, res) => {
   try {
     const all = await dal.questions.find({});
+    const settings = await dal.settings.findOne({ key: 'default' });
     const round1 = all.filter((q) => q.round === 1);
     const round2 = all.filter((q) => q.round === 2);
+    const round3 = all.filter((q) => q.round === 3);
     const invalid = all.filter((q) => !q.isValid);
 
     return res.json({
       total: all.length,
       round1Count: round1.length,
       round2Count: round2.length,
+      round3Count: round3.length,
       invalidCount: invalid.length,
-      round1Target: 250,
-      round2Target: 150,
+      round1Target: settings?.round1TargetCount ?? 250,
+      round2Target: settings?.round2TargetCount ?? 150,
+      round3Target: settings?.round3TargetCount ?? 10,
     });
   } catch (err) {
     return res.status(500).json({ error: err.message });
@@ -31,7 +35,7 @@ router.get('/', requireAuth, async (req, res) => {
   try {
     const { round, search, valid } = req.query;
     const query = {};
-    if (round === '1' || round === '2') query.round = Number(round);
+    if (round === '1' || round === '2' || round === '3') query.round = Number(round);
     if (valid === 'true') query.isValid = true;
     if (valid === 'false') query.isValid = false;
 
@@ -68,8 +72,11 @@ router.post('/generate', requireAuth, async (req, res) => {
     }
     const count = rawCount;
 
-    if (round !== 1 && round !== 2) {
-      return res.status(400).json({ error: 'Round must be 1 (Easy) or 2 (Medium).' });
+    if (round !== 1 && round !== 2 && round !== 3) {
+      return res.status(400).json({ error: 'Round must be 1 (Easy), 2 (Medium), or 3 (Hard).' });
+    }
+    if (round === 3 && req.admin.role !== 'SUPER_ADMIN') {
+      return res.status(403).json({ error: 'Only SUPER_ADMIN can generate Round 3 tie-breaker questions.' });
     }
 
     const existing = await dal.questions.find({});
