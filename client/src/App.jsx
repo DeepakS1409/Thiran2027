@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
-import { ToastProvider } from './context/ToastContext';
+import { ToastProvider, useToast } from './context/ToastContext';
 import { api } from './utils/api';
 import Layout from './components/Layout';
+import QrScannerModal from './components/QrScannerModal';
 import LoginPage from './pages/LoginPage';
 import DashboardPage from './pages/DashboardPage';
 import QuestionBankPage from './pages/QuestionBankPage';
@@ -22,8 +23,12 @@ import ManageTeamPage from './pages/ManageTeamPage';
 
 function AppShell() {
   const { admin, loading } = useAuth();
+  const toast = useToast();
   const [activePage, setActivePage] = useState('dashboard');
   const [participantDetails, setParticipantDetails] = useState(null);
+  const [qrOpen, setQrOpen] = useState(false);
+  const [qrBusy, setQrBusy] = useState(false);
+  const [qrError, setQrError] = useState('');
   const [health, setHealth] = useState({
     apiOnline: true,
     dbMode: 'local-json',
@@ -66,22 +71,57 @@ function AppShell() {
     return <LoginPage />;
   }
 
+  const handleOpenQrScanner = () => {
+    if (qrOpen) return;
+    setQrError('');
+    setQrOpen(true);
+  };
+
+  const handleNavigate = (pageId) => {
+    if (pageId === 'qr-scanner') {
+      handleOpenQrScanner();
+      return;
+    }
+    if (qrOpen) setQrOpen(false);
+    setActivePage(pageId);
+  };
+
+  const handleQrDetected = async (questionId) => {
+    if (!questionId) {
+      setQrError('Invalid THIRAN QR code. Expected a valid Question ID (e.g. THIRAN-R1-001).');
+      return;
+    }
+    setQrBusy(true);
+    setQrError('');
+    try {
+      const details = await api.get(`/participants/by-question/${encodeURIComponent(questionId)}`);
+      setQrOpen(false);
+      toast.success(`Loaded details for ${details.participant.name} (${questionId})`);
+      setParticipantDetails(details);
+      setActivePage('participant-details');
+    } catch (err) {
+      setQrError(err.message || `No record found for Question ID ${questionId}.`);
+    } finally {
+      setQrBusy(false);
+    }
+  };
+
   const renderPage = () => {
     switch (activePage) {
       case 'dashboard':
-        return <DashboardPage onNavigate={setActivePage} />;
+        return <DashboardPage onNavigate={handleNavigate} />;
       case 'control':
         return <CompetitionControlPage />;
       case 'distribution':
         return <PaperDistributionPage />;
       case 'round1':
-        return <QuestionBankPage fixedRound={1} onNavigate={setActivePage} />;
+        return <QuestionBankPage fixedRound={1} onNavigate={handleNavigate} />;
       case 'round2':
-        return <QuestionBankPage fixedRound={2} onNavigate={setActivePage} />;
+        return <QuestionBankPage fixedRound={2} onNavigate={handleNavigate} />;
       case 'question-bank':
-        return <QuestionBankPage onNavigate={setActivePage} />;
+        return <QuestionBankPage onNavigate={handleNavigate} />;
       case 'generate':
-        return <GenerateQuestionsPage onNavigate={setActivePage} />;
+        return <GenerateQuestionsPage onNavigate={handleNavigate} />;
       case 'print':
         return <PrintPapersPage />;
       case 'scan':
@@ -89,14 +129,7 @@ function AppShell() {
       case 'verification':
         return <VerificationCenterPage />;
       case 'participants':
-        return (
-          <ParticipantsPage
-            onOpenParticipantDetails={(details) => {
-              setParticipantDetails(details);
-              setActivePage('participant-details');
-            }}
-          />
-        );
+        return <ParticipantsPage onOpenQrScanner={handleOpenQrScanner} />;
       case 'participant-details':
         return (
           <ParticipantDetailsPage
@@ -107,12 +140,12 @@ function AppShell() {
       case 'results':
         return <ResultsLeaderboardPage />;
       case 'reports':
-        return <ReportsPage onNavigate={setActivePage} />;
+        return <ReportsPage onNavigate={handleNavigate} />;
       case 'manage-team':
         return admin?.role === 'SUPER_ADMIN' ? (
           <ManageTeamPage />
         ) : (
-          <DashboardPage onNavigate={setActivePage} />
+          <DashboardPage onNavigate={handleNavigate} />
         );
       case 'settings':
         return <SettingsPage />;
@@ -122,8 +155,18 @@ function AppShell() {
   };
 
   return (
-    <Layout activePage={activePage} onNavigate={setActivePage} health={health}>
+    <Layout activePage={activePage} onNavigate={handleNavigate} health={health}>
       {renderPage()}
+      <QrScannerModal
+        open={qrOpen}
+        onClose={() => {
+          setQrOpen(false);
+          setQrError('');
+        }}
+        onDetected={handleQrDetected}
+        busy={qrBusy}
+        errorMessage={qrError}
+      />
     </Layout>
   );
 }

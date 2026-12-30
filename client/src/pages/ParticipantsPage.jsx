@@ -14,9 +14,8 @@ import * as XLSX from 'xlsx';
 import { api } from '../utils/api';
 import { useToast } from '../context/ToastContext';
 import ConfirmDialog from '../components/ConfirmDialog';
-import QrScannerModal from '../components/QrScannerModal';
 
-export default function ParticipantsPage({ onOpenParticipantDetails }) {
+export default function ParticipantsPage({ onOpenQrScanner }) {
   const toast = useToast();
   const [participants, setParticipants] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -31,9 +30,6 @@ export default function ParticipantsPage({ onOpenParticipantDetails }) {
   const [modalOpen, setModalOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [topN, setTopN] = useState(20);
-  const [qrOpen, setQrOpen] = useState(false);
-  const [qrBusy, setQrBusy] = useState(false);
-  const [qrError, setQrError] = useState('');
 
   const [form, setForm] = useState({
     name: '',
@@ -176,25 +172,6 @@ export default function ParticipantsPage({ onOpenParticipantDetails }) {
     }
   };
 
-  const handleQrDetected = async (questionId) => {
-    if (!questionId) {
-      setQrError('Invalid THIRAN QR code. Expected a valid Question ID (e.g. THIRAN-R1-001).');
-      return;
-    }
-    setQrBusy(true);
-    setQrError('');
-    try {
-      const details = await api.get(`/participants/by-question/${encodeURIComponent(questionId)}`);
-      setQrOpen(false);
-      toast.success(`Loaded details for ${details.participant.name} (${questionId})`);
-      onOpenParticipantDetails?.(details);
-    } catch (err) {
-      setQrError(err.message || `No record found for Question ID ${questionId}.`);
-    } finally {
-      setQrBusy(false);
-    }
-  };
-
   const handleDelete = async () => {
     if (!deleteTarget) return;
     try {
@@ -298,10 +275,7 @@ export default function ParticipantsPage({ onOpenParticipantDetails }) {
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => {
-              setQrError('');
-              setQrOpen(true);
-            }}
+            onClick={() => onOpenQrScanner?.()}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-semibold"
           >
             <QrCode className="w-3.5 h-3.5" /> Scan QR
@@ -502,17 +476,6 @@ export default function ParticipantsPage({ onOpenParticipantDetails }) {
         confirmLabel="Remove"
         onConfirm={handleDelete}
         onCancel={() => setDeleteTarget(null)}
-      />
-
-      <QrScannerModal
-        open={qrOpen}
-        onClose={() => {
-          setQrOpen(false);
-          setQrError('');
-        }}
-        onDetected={handleQrDetected}
-        busy={qrBusy}
-        errorMessage={qrError}
       />
     </div>
   );

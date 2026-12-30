@@ -22,6 +22,7 @@ import {
   X,
   ShieldCheck,
   UserCog,
+  QrCode,
 } from 'lucide-react';
 import { useTheme } from '../context/ThemeContext';
 import { useAuth } from '../context/AuthContext';
@@ -38,6 +39,7 @@ export const NAV_ITEMS = [
   { id: 'scan', label: 'Scan Answer Sheets', icon: ScanLine },
   { id: 'verification', label: 'Verification Center', icon: ShieldCheck },
   { id: 'participants', label: 'Participants', icon: Users },
+  { id: 'qr-scanner', label: 'QR Scanner', icon: QrCode },
   { id: 'results', label: 'Results & Leaderboard', icon: Trophy },
   { id: 'reports', label: 'Reports', icon: FileBarChart },
   { id: 'manage-team', label: 'Manage Team', icon: UserCog, superAdminOnly: true },
