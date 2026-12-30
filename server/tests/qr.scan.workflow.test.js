@@ -302,7 +302,7 @@ async function run() {
         token
       );
       assert.strictEqual(corrRes.status, 200);
-      assert.strictEqual(corrRes.body.changes.length, 1);
+      assert.strictEqual(corrRes.body.cellsChanged, 1);
       assert.strictEqual(corrRes.body.submission.correctionHistory.length, 1);
 
       const reEvalRes = await reqJson(
