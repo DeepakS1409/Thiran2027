@@ -1,7 +1,7 @@
 const express = require('express');
 const dal = require('../services/dal');
 const { requireAuth } = require('../middleware/auth');
-const { resolveQuestionIdInput } = require('../utils/questionId');
+const { resolveQuestionIdInput, extractPaperNumber } = require('../utils/questionId');
 
 const router = express.Router();
 
@@ -166,6 +166,163 @@ router.post('/assign', requireAuth, async (req, res) => {
     return res.status(201).json({
       assignedCount: inserted.length,
       message: `Assigned Round ${round} papers to ${inserted.length} eligible participants.`,
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// Validate and return assigned answer-sheet PDF payloads (Round 1, 2, or 3)
+router.get('/print-payload', requireAuth, async (req, res) => {
+  try {
+    const round = Number(req.query.round);
+    if (![1, 2, 3].includes(round)) {
+      return res.status(400).json({ error: 'Invalid round. Round must be 1, 2, or 3.' });
+    }
+
+    const assignmentId = req.query.assignmentId ? String(req.query.assignmentId).trim() : '';
+    const rawQuestionId = req.query.questionId ? String(req.query.questionId).trim() : '';
+    const registerNumber = req.query.registerNumber ? String(req.query.registerNumber).trim() : '';
+    const isSingleTarget = Boolean(assignmentId || rawQuestionId || registerNumber);
+
+    let assignments = [];
+    if (assignmentId) {
+      const found = await dal.paperAssignments.findOne({ _id: assignmentId });
+      if (!found) {
+        return res.status(404).json({ error: 'Paper assignment not found.' });
+      }
+      if (Number(found.round) !== round) {
+        return res.status(400).json({
+          error: `Assignment ${found.questionId} belongs to Round ${found.round}, not Round ${round}.`,
+        });
+      }
+      assignments = [found];
+    } else if (rawQuestionId) {
+      const resolved = resolveQuestionIdInput(round, rawQuestionId);
+      if (!resolved.ok) {
+        return res.status(400).json({ error: resolved.error });
+      }
+      const resolvedQid = resolved.questionId;
+      const query = { round, questionId: resolvedQid };
+      if (registerNumber) query.registerNumber = registerNumber;
+      assignments = await dal.paperAssignments.find(query, { sort: { assignedAt: 1 } });
+      if (assignments.length === 0) {
+        return res.status(404).json({
+          error: `No Round ${round} assignment found for Question ID ${resolvedQid}.`,
+        });
+      }
+    } else if (registerNumber) {
+      assignments = await dal.paperAssignments.find(
+        { round, registerNumber },
+        { sort: { assignedAt: 1 } }
+      );
+      if (assignments.length === 0) {
+        return res.status(404).json({
+          error: `No Round ${round} assignment found for Register Number ${registerNumber}.`,
+        });
+      }
+    } else {
+      assignments = await dal.paperAssignments.find(
+        { round },
+        { sort: { assignedAt: 1, registerNumber: 1 } }
+      );
+      if (assignments.length === 0) {
+        return res.status(404).json({
+          error: `No Round ${round} paper assignments found.`,
+        });
+      }
+    }
+
+    const [allParticipants, allQuestions] = await Promise.all([
+      dal.participants.find({}),
+      dal.questions.find({}),
+    ]);
+
+    const participantById = new Map(allParticipants.map((p) => [String(p._id), p]));
+    const questionById = new Map(allQuestions.map((q) => [String(q.questionId), q]));
+
+    const items = [];
+    const invalidAssignments = [];
+
+    for (const a of assignments) {
+      const participant = participantById.get(String(a.participantId));
+      if (!participant) {
+        invalidAssignments.push({
+          assignmentId: a._id,
+          questionId: a.questionId,
+          registerNumber: a.registerNumber,
+          reason: `Participant record not found for assignment (${a.registerNumber || a._id}).`,
+        });
+        continue;
+      }
+
+      const question = questionById.get(String(a.questionId));
+      if (!question) {
+        invalidAssignments.push({
+          assignmentId: a._id,
+          questionId: a.questionId,
+          registerNumber: participant.registerNumber,
+          reason: `Question paper ${a.questionId} does not exist in the Question Bank.`,
+        });
+        continue;
+      }
+
+      if (Number(question.round) !== round) {
+        invalidAssignments.push({
+          assignmentId: a._id,
+          questionId: question.questionId,
+          registerNumber: participant.registerNumber,
+          reason: `Question ${question.questionId} belongs to Round ${question.round}, not Round ${round}.`,
+        });
+        continue;
+      }
+
+      const paperNumber = extractPaperNumber(question.questionId);
+      const qrPayload = JSON.stringify({ questionId: question.questionId, round: question.round });
+
+      items.push({
+        assignment: {
+          _id: a._id,
+          round: a.round,
+          questionId: a.questionId,
+          assignedAt: a.assignedAt,
+          printed: Boolean(a.printed),
+          distributed: Boolean(a.distributed),
+        },
+        participant: {
+          _id: participant._id,
+          name: participant.name,
+          registerNumber: participant.registerNumber,
+          college: participant.college,
+          department: participant.department,
+          mobileNumber: participant.mobileNumber || '',
+        },
+        question: {
+          _id: question._id,
+          questionId: question.questionId,
+          round: question.round,
+          difficulty: question.difficulty,
+          puzzle: question.puzzle,
+        },
+        paperNumber,
+        qrPayload,
+      });
+    }
+
+    if (isSingleTarget && items.length === 0 && invalidAssignments.length > 0) {
+      return res.status(400).json({
+        error: invalidAssignments[0].reason,
+        invalidAssignments,
+      });
+    }
+
+    return res.json({
+      round,
+      items,
+      invalidAssignments,
+      totalAssignments: assignments.length,
+      validCount: items.length,
+      invalidCount: invalidAssignments.length,
     });
   } catch (err) {
     return res.status(500).json({ error: err.message });
