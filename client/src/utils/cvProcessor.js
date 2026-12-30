@@ -879,13 +879,21 @@ export function detectAndRectifySudokuGrid(srcCanvas, bin, w, h, manualCorners =
   }
 
   const { rectHLines, rectVLines, hStrong, vStrong } = lineStats;
-  const geometricallyValid = usedMethod === 'manual' ? hStrong >= 4 && vStrong >= 4 : hStrong >= 7 && vStrong >= 7;
+  const has10Boundaries =
+    Array.isArray(rectHLines) &&
+    rectHLines.length === 10 &&
+    Array.isArray(rectVLines) &&
+    rectVLines.length === 10 &&
+    rectHLines.every((v, i) => i === 0 || v > rectHLines[i - 1]) &&
+    rectVLines.every((v, i) => i === 0 || v > rectVLines[i - 1]);
+  const geometricallyValid =
+    has10Boundaries && (usedMethod === 'manual' ? hStrong >= 4 && vStrong >= 4 : hStrong >= 7 && vStrong >= 7);
 
   if (!geometricallyValid) {
     return {
       detected: false,
       valid: false,
-      reason: `Grid lines not geometrically confirmed (${hStrong}/10 horizontal, ${vStrong}/10 vertical). Adjust corners or retake.`,
+      reason: `9×9 grid boundaries not geometrically confirmed (${hStrong}/10 horizontal, ${vStrong}/10 vertical). Adjust corners or retake.`,
       corners: normCorners,
       gridBox: {
         x: Math.min(normCorners[0].x, normCorners[3].x),
@@ -902,7 +910,7 @@ export function detectAndRectifySudokuGrid(srcCanvas, bin, w, h, manualCorners =
   return {
     detected: true,
     valid: true,
-    reason: `10×10 Sudoku grid locked (${hStrong}/10 H, ${vStrong}/10 V) and rectified to 720×720.`,
+    reason: `9×9 Sudoku grid locked (${hStrong}/10 H, ${vStrong}/10 V boundaries) and rectified to 720×720 (81 cells).`,
     corners: normCorners,
     gridBox: {
       x: Math.min(normCorners[0].x, normCorners[3].x),
@@ -910,6 +918,7 @@ export function detectAndRectifySudokuGrid(srcCanvas, bin, w, h, manualCorners =
       w: avgW / w,
       h: avgH / h,
     },
+    gridDimensions: { rows: 9, cols: 9, totalCells: 81 },
     hLines: rectHLines,
     vLines: rectVLines,
     rectifiedGridCanvas,

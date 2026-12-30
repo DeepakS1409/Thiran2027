@@ -617,9 +617,74 @@ export function parseHeaderFieldsFallback(headerText, fieldSchemas = PARTICIPANT
   return results;
 }
 
+export function computeRegionABounds({ width, height, paperDetected, gridBox }) {
+  // Region A is strictly above the Sudoku grid (Region B starts at y=89mm on A4)
+  let bottomY = Math.round(height * 0.30);
+  if (gridBox && gridBox.y > 0.08) {
+    bottomY = Math.max(20, Math.round(gridBox.y * height) - 4);
+  } else if (paperDetected) {
+    bottomY = Math.round((86 / 297) * height);
+  }
+  bottomY = Math.min(height, Math.max(20, bottomY));
+  return { x: 0, y: 0, width, height: bottomY };
+}
+
+export function validateScanStructure({
+  hLines,
+  vLines,
+  recognizedGrid,
+  confidenceGrid,
+  fieldValues = {},
+  fieldSchemas = PARTICIPANT_FIELD_SCHEMAS,
+}) {
+  const errors = [];
+  const validH =
+    Array.isArray(hLines) &&
+    hLines.length === 10 &&
+    hLines.every((v, i) => i === 0 || v > hLines[i - 1]);
+  const validV =
+    Array.isArray(vLines) &&
+    vLines.length === 10 &&
+    vLines.every((v, i) => i === 0 || v > vLines[i - 1]);
+
+  if (!validH || !validV) {
+    errors.push('Sudoku grid must have 10 horizontal and 10 vertical boundaries (9×9 = 81 cells).');
+  }
+
+  const validGrid =
+    Array.isArray(recognizedGrid) &&
+    recognizedGrid.length === 9 &&
+    recognizedGrid.every(
+      (row) => Array.isArray(row) && row.length === 9 && row.every((c) => Number.isInteger(c) && c >= 0 && c <= 9)
+    );
+  const validConf =
+    Array.isArray(confidenceGrid) &&
+    confidenceGrid.length === 9 &&
+    confidenceGrid.every((row) => Array.isArray(row) && row.length === 9);
+
+  if (!validGrid || !validConf) {
+    errors.push('Recognized Sudoku output must be a 9×9 matrix (81 cells).');
+  }
+
+  for (const field of fieldSchemas) {
+    const val = fieldValues[field.key];
+    if (val && isPrintedLabelOrTemplateText(val, fieldSchemas)) {
+      errors.push(`Field "${field.key}" matched static template label "${val}".`);
+    }
+  }
+
+  return {
+    valid: errors.length === 0,
+    rows: 9,
+    cols: 9,
+    totalCells: 81,
+    errors,
+  };
+}
+
 /**
- * Runs QR decoding, template-guided participant field OCR, and exact 81-cell digit OCR
- * using the rectified 720x720 grid and detected 10x10 boundaries.
+ * Runs QR decoding, Region A (participant details above grid) OCR,
+ * and Region B (9x9 = 81 cells) Sudoku digit OCR.
  */
 export async function analyzeAnswerSheet({
   processedCanvas,
@@ -634,10 +699,18 @@ export async function analyzeAnswerSheet({
   fieldSchemas = PARTICIPANT_FIELD_SCHEMAS,
   onProgress = () => {},
 }) {
-  if (!gridValid || !rectifiedGridCanvas || !hLines || !vLines) {
+  const has10Boundaries =
+    Array.isArray(hLines) &&
+    hLines.length === 10 &&
+    Array.isArray(vLines) &&
+    vLines.length === 10 &&
+    hLines.every((v, i) => i === 0 || v > hLines[i - 1]) &&
+    vLines.every((v, i) => i === 0 || v > vLines[i - 1]);
+
+  if (!gridValid || !rectifiedGridCanvas || !has10Boundaries) {
     throw new Error(
       gridReason ||
-        'Sudoku grid boundaries could not be reliably locked. Please retake or adjust rotation/crop so all 4 grid corners are clear.'
+        '9×9 Sudoku grid boundaries (10×10 lines) could not be reliably locked. Please retake or adjust rotation/crop so all 4 grid corners are clear.'
     );
   }
 
@@ -647,23 +720,29 @@ export async function analyzeAnswerSheet({
   const worker = await createWorker('eng');
 
   try {
-    // 1. Scan top header ONLY for Question ID & Round fallback (and layout fallback if no A4 transform)
-    onProgress('Extracting Question ID & participant detail regions...');
+    // REGION A: Participant Details & Question ID strictly ABOVE the Sudoku grid
+    onProgress('Region A: Extracting Question ID & participant details above grid...');
+    const regionA = computeRegionABounds({
+      width: processedCanvas.width,
+      height: processedCanvas.height,
+      paperDetected,
+      gridBox,
+    });
     const headerCanvas = document.createElement('canvas');
-    headerCanvas.width = processedCanvas.width;
-    headerCanvas.height = Math.round(processedCanvas.height * 0.30);
+    headerCanvas.width = regionA.width;
+    headerCanvas.height = regionA.height;
     headerCanvas
       .getContext('2d')
       .drawImage(
         processedCanvas,
+        regionA.x,
+        regionA.y,
+        regionA.width,
+        regionA.height,
         0,
         0,
-        headerCanvas.width,
-        headerCanvas.height,
-        0,
-        0,
-        headerCanvas.width,
-        headerCanvas.height
+        regionA.width,
+        regionA.height
       );
 
     const headerRes = await worker.recognize(headerCanvas);
@@ -818,6 +897,15 @@ export async function analyzeAnswerSheet({
       }
     }
 
+    const scanValidation = validateScanStructure({
+      hLines,
+      vLines,
+      recognizedGrid,
+      confidenceGrid,
+      fieldValues,
+      fieldSchemas,
+    });
+
     onProgress('Analysis complete.');
     return {
       qrDecoded: Boolean(qrResult),
@@ -834,6 +922,7 @@ export async function analyzeAnswerSheet({
       headerText,
       recognizedGrid,
       confidenceGrid,
+      scanValidation,
     };
   } finally {
     await worker.terminate();

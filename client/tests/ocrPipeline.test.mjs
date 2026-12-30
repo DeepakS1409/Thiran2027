@@ -81,6 +81,8 @@ const {
   computeA4Transform,
   prepareFieldBoxForOCR,
   parseHeaderFieldsFallback,
+  computeRegionABounds,
+  validateScanStructure,
 } = await import('../src/utils/ocrProcessor.js');
 
 // 1. Test 81 cells: thin '1'-like vertical stroke in (r=0,c=0), thick block in (r=4,c=5), smudge in (r=8,c=8), empty elsewhere
@@ -224,3 +226,56 @@ assert.ok(Math.abs(gridTf.mmToX(52.5) - tf.mmToX(52.5)) < 1);
 assert.ok(Math.abs(gridTf.mmToY(50.8) - tf.mmToY(50.8)) < 1);
 
 console.log('✓ Participant field label filtering, underline suppression, A4/grid-box transforms, and empty-field handling verified');
+
+// 5. Test Region A bounds (strictly above Sudoku grid at different positions/distances)
+const regAByGrid = computeRegionABounds({
+  width: 1000,
+  height: 1400,
+  paperDetected: false,
+  gridBox: { x: 0.18, y: 0.38, w: 0.65, h: 0.45 },
+});
+assert.ok(regAByGrid.height < 0.38 * 1400, 'Region A must stay strictly above Region B (Sudoku grid)');
+
+const regAByPaper = computeRegionABounds({
+  width: 1050,
+  height: 1485,
+  paperDetected: true,
+  gridBox: null,
+});
+assert.ok(regAByPaper.height < (89 / 297) * 1485, 'Region A on A4 must stay above grid start (89mm)');
+
+// 6. Test 9x9 (81-cell) validation & rejection of 10x10 / invalid structures
+const validGrid9x9 = Array.from({ length: 9 }, () => Array(9).fill(0));
+const validConf9x9 = Array.from({ length: 9 }, () => Array(9).fill(100));
+const validCheck = validateScanStructure({
+  hLines: lines,
+  vLines: lines,
+  recognizedGrid: validGrid9x9,
+  confidenceGrid: validConf9x9,
+  fieldValues: { participantName: 'Deepak S', registerNumber: '01' },
+});
+assert.equal(validCheck.valid, true);
+assert.equal(validCheck.rows, 9);
+assert.equal(validCheck.cols, 9);
+assert.equal(validCheck.totalCells, 81);
+
+// 11 boundaries (= 10x10 cells) must fail validation
+const invalid10x10 = validateScanStructure({
+  hLines: Array.from({ length: 11 }, (_, k) => k * 70),
+  vLines: lines,
+  recognizedGrid: validGrid9x9,
+  confidenceGrid: validConf9x9,
+});
+assert.equal(invalid10x10.valid, false);
+
+// Printed label in fieldValues must fail validation
+const invalidLabel = validateScanStructure({
+  hLines: lines,
+  vLines: lines,
+  recognizedGrid: validGrid9x9,
+  confidenceGrid: validConf9x9,
+  fieldValues: { participantName: 'Register No.' },
+});
+assert.equal(invalidLabel.valid, false);
+
+console.log('✓ Region A/B separation and strict 9×9 (81-cell) validation verified');

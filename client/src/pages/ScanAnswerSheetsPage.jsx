@@ -735,7 +735,7 @@ export default function ScanAnswerSheetsPage() {
                     preserveAspectRatio="none"
                     className="absolute inset-0 w-full h-full"
                   >
-                    {/* Interpolated 10x10 Grid Overlay */}
+                    {/* Interpolated 9x9 Grid Overlay (10x10 boundary lines) */}
                     {Array.from({ length: 10 }, (_, k) => {
                       const t = k / 9;
                       const hx1 = overlayCorners[0].x + (overlayCorners[3].x - overlayCorners[0].x) * t;
@@ -927,10 +927,10 @@ export default function ScanAnswerSheetsPage() {
                   />
                   <div className="text-[11px] text-slate-600 dark:text-slate-300">
                     <div className="font-semibold text-emerald-600 dark:text-emerald-400">
-                      10×10 Grid Rectified (720×720)
+                      9×9 Grid Rectified (720×720 • 81 cells)
                     </div>
                     <p className="mt-0.5 text-slate-500 dark:text-slate-400">
-                      All 81 cells will be extracted individually from this straightened grid.
+                      All 81 cells (9 rows × 9 columns) will be extracted individually from this straightened grid.
                     </p>
                   </div>
                 </div>
@@ -938,7 +938,7 @@ export default function ScanAnswerSheetsPage() {
 
               {!cvMeta.gridValid && (
                 <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300">
-                  <strong>Grid Alignment Required:</strong> {cvMeta.gridReason || '10×10 Sudoku grid boundaries could not be locked. Adjust rotation/crop or retake.'}
+                  <strong>Grid Alignment Required:</strong> {cvMeta.gridReason || '9×9 Sudoku grid boundaries (10×10 lines) could not be locked. Adjust rotation/crop or retake.'}
                 </div>
               )}
 
