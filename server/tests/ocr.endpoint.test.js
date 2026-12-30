@@ -103,9 +103,9 @@ async function run() {
       assert.strictEqual(quotaRes.body.fallback, true);
       assert.strictEqual(quotaRes.body.quotaExhausted, true);
 
-      // 5. Successful Gemini structured JSON response
+      // 5. Successful Gemini structured JSON response using default gemini-3.5-flash-lite
       globalThis.fetch = async (url, opts) => {
-        assert.ok(url.includes('gemini-2.5-flash-lite:generateContent'));
+        assert.ok(url.includes('gemini-3.5-flash-lite:generateContent'));
         assert.strictEqual(opts.headers['x-goog-api-key'], 'fake-test-key');
         return {
           status: 200,
@@ -144,12 +144,12 @@ async function run() {
       );
       assert.strictEqual(okRes.status, 200);
       assert.strictEqual(okRes.body.ok, true);
-      assert.strictEqual(okRes.body.model, 'gemini-2.5-flash-lite');
+      assert.strictEqual(okRes.body.model, 'gemini-3.5-flash-lite');
       assert.strictEqual(okRes.body.fields.participantName.value, 'Deepak S');
       assert.strictEqual(okRes.body.fields.registerNumber.value, '01');
       assert.strictEqual(JSON.stringify(okRes.body).includes('fake-test-key'), false);
 
-      // 6. 404 on primary model triggers v1beta/models lookup & automatic retry
+      // 6. 404/403 on primary model triggers v1beta/models lookup & automatic retry
       globalThis.fetch = async (url) => {
         if (url.endsWith('/v1beta/models')) {
           return {
@@ -157,12 +157,12 @@ async function run() {
             ok: true,
             json: async () => ({
               models: [
-                { name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] },
+                { name: 'models/gemini-2.5-flash-lite', supportedGenerationMethods: ['generateContent'] },
               ],
             }),
           };
         }
-        if (url.includes('gemini-2.5-flash-lite:generateContent')) {
+        if (url.includes('gemini-3.5-flash-lite:generateContent')) {
           return {
             status: 404,
             ok: false,
@@ -197,7 +197,7 @@ async function run() {
       );
       assert.strictEqual(retry404Res.status, 200);
       assert.strictEqual(retry404Res.body.ok, true);
-      assert.strictEqual(retry404Res.body.model, 'gemini-2.5-flash');
+      assert.strictEqual(retry404Res.body.model, 'gemini-2.5-flash-lite');
       assert.strictEqual(retry404Res.body.fields.participantName.value, 'Deepak S');
     } finally {
       server.close();

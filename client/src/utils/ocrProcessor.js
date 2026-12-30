@@ -324,32 +324,32 @@ export const PARTICIPANT_FIELD_SCHEMAS = [
     key: 'participantName',
     resultKey: 'detectedName',
     type: 'name',
-    // A4 template: label "Participant Name:" at x=19..51mm, write-in line x=52..118mm, y=50..59.5mm
-    valueBoxMm: { x0: 52.5, y0: 50.8, x1: 117.5, y1: 59.0 },
+    // A4 template: label "Participant Name:" at x=19..51mm, write-in line x=52..118mm, baseline y=58mm
+    valueBoxMm: { x0: 51.5, y0: 50.2, x1: 120.5, y1: 60.5 },
     labelAliases: ['participant name', 'name'],
   },
   {
     key: 'registerNumber',
     resultKey: 'detectedRegNo',
     type: 'registerNumber',
-    // A4 template: label "Register No.:" at x=122..145mm, write-in line x=146..191mm, y=50..59.5mm
-    valueBoxMm: { x0: 146.5, y0: 50.8, x1: 190.5, y1: 59.0 },
+    // A4 template: label "Register No.:" at x=122..145mm, write-in line x=146..191mm, baseline y=58mm
+    valueBoxMm: { x0: 145.0, y0: 50.2, x1: 194.5, y1: 60.5 },
     labelAliases: ['register no', 'register number', 'reg no', 'reg number'],
   },
   {
     key: 'college',
     resultKey: 'detectedCollege',
     type: 'text',
-    // A4 template: label "College Name:" at x=19..45mm, write-in line x=46..191mm, y=59.5..68.5mm
-    valueBoxMm: { x0: 46.5, y0: 59.8, x1: 190.5, y1: 68.0 },
+    // A4 template: label "College Name:" at x=19..45mm, write-in line x=46..191mm, baseline y=67mm
+    valueBoxMm: { x0: 45.5, y0: 59.5, x1: 194.5, y1: 69.5 },
     labelAliases: ['college name', 'college'],
   },
   {
     key: 'department',
     resultKey: 'detectedDepartment',
     type: 'text',
-    // A4 template: label "Department:" at x=19..42mm, write-in line x=43..118mm, y=68.5..78.5mm
-    valueBoxMm: { x0: 43.5, y0: 68.8, x1: 117.5, y1: 77.5 },
+    // A4 template: label "Department:" at x=19..42mm, write-in line x=43..118mm, baseline y=76mm
+    valueBoxMm: { x0: 42.5, y0: 68.5, x1: 120.5, y1: 79.0 },
     labelAliases: ['department', 'dept'],
   },
 ];
@@ -1010,7 +1010,7 @@ export async function analyzeAnswerSheet({
           const onlineRes = await recognizeHandwritingOnline(onlinePayload);
           if (onlineRes?.ok && onlineRes.fields) {
             onlineFields = onlineRes.fields;
-            regionAEngine = `gemini (${onlineRes.model || 'gemini-2.5-flash-lite'})`;
+            regionAEngine = `gemini (${onlineRes.model || 'gemini-3.5-flash-lite'})`;
           } else {
             geminiQuotaExhausted = Boolean(onlineRes?.quotaExhausted);
             geminiNotice = onlineRes?.reason || 'Switched to free offline OCR.';

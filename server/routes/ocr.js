@@ -3,7 +3,7 @@ const { requireAuth, requireRole } = require('../middleware/auth');
 
 const router = express.Router();
 
-const DEFAULT_GEMINI_MODELS = ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash'];
+const DEFAULT_GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-2.5-flash-lite'];
 const MAX_FIELDS = 10;
 const MAX_IMAGE_CHARS = 700_000;
 
@@ -154,12 +154,13 @@ router.post('/handwriting', requireAuth, requireRole('SUPER_ADMIN', 'STAFF'), as
 
     let attempt = await callGeminiGenerateContent({ apiKey, model: candidates[0], prompt, parts });
 
-    // If primary model returns 404 (not found / unsupported in v1beta), query official model list & retry
-    if (attempt.status === 404) {
+    // If primary model returns 404 or is unavailable (e.g. 400/403/404), query official v1beta/models list & retry
+    if (attempt.status === 404 || attempt.status === 400 || attempt.status === 403) {
       const officialModels = await listAvailableGenerateModels(apiKey);
       const retryCandidate =
         officialModels.find((m) => candidates.includes(m) && m !== attempt.model) ||
-        officialModels.find((m) => m.includes('flash')) ||
+        officialModels.find((m) => m.includes('flash-lite') && m !== attempt.model) ||
+        officialModels.find((m) => m.includes('flash') && m !== attempt.model) ||
         candidates.find((m) => m !== attempt.model);
 
       if (retryCandidate) {
