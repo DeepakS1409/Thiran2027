@@ -10,12 +10,22 @@ router.get('/by-question/:questionId', requireAuth, async (req, res) => {
   try {
     const qId = String(req.params.questionId || '').trim().toUpperCase();
     if (!/^THIRAN-R[123]-\d{3}$/.test(qId)) {
-      return res.status(400).json({ error: `Invalid Question ID "${qId}".` });
+      return res.status(400).json({ error: `Invalid Question ID "${qId}". Expected THIRAN-R1/R2/R3-XXX.` });
     }
     const question = await dal.questions.findOne({ questionId: qId });
     if (!question) {
       return res.status(404).json({ error: `Question ${qId} not found in Question Bank.` });
     }
+
+    if (req.query.expectedRound !== undefined && req.query.expectedRound !== '') {
+      const expectedRound = Number(req.query.expectedRound);
+      if (![1, 2, 3].includes(expectedRound) || Number(question.round) !== expectedRound) {
+        return res.status(400).json({
+          error: `Wrong round: ${qId} belongs to Round ${question.round}, not Round ${expectedRound}.`,
+        });
+      }
+    }
+
     const assignment = await dal.paperAssignments.findOne({ questionId: qId });
     let participant = null;
     if (assignment) {
@@ -23,11 +33,53 @@ router.get('/by-question/:questionId', requireAuth, async (req, res) => {
         (await dal.participants.findOne({ registerNumber: assignment.registerNumber })) ||
         (await dal.participants.findOne({ _id: assignment.participantId }));
     }
+
+    const requireAssigned = String(req.query.requireAssigned || '').toLowerCase() === 'true';
+    if (requireAssigned) {
+      if (!assignment) {
+        return res.status(404).json({
+          error: `Paper ${qId} is unassigned. Assign it to a participant before scanning.`,
+        });
+      }
+      if (!participant) {
+        return res.status(404).json({
+          error: `Participant record not found for paper assignment ${qId}.`,
+        });
+      }
+    }
+
+    let existingSubmission = null;
+    if (participant) {
+      existingSubmission = await dal.submissions.findOne({
+        registerNumber: String(participant.registerNumber).trim().toUpperCase(),
+        round: Number(question.round),
+      });
+    } else {
+      existingSubmission = await dal.submissions.findOne({ questionId: qId });
+    }
+
+    const safeQuestion = {
+      _id: question._id,
+      questionId: question.questionId,
+      round: question.round,
+      difficulty: question.difficulty,
+      puzzle: question.puzzle,
+    };
+
     return res.json({
-      question,
+      question: safeQuestion,
       assignment: assignment || null,
       participant: participant
         ? { ...participant, mobileNumber: participant.mobileNumber || participant.phone || '' }
+        : null,
+      existingSubmission: existingSubmission
+        ? {
+            _id: existingSubmission._id,
+            questionId: existingSubmission.questionId,
+            round: existingSubmission.round,
+            status: existingSubmission.status,
+            createdAt: existingSubmission.createdAt,
+          }
         : null,
     });
   } catch (err) {

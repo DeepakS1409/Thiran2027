@@ -2,18 +2,35 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import jsQR from 'jsqr';
 import { QrCode, X, RefreshCw, AlertTriangle } from 'lucide-react';
 
-export function extractQuestionIdFromQr(rawText) {
+export function parseQrPayload(rawText) {
   const text = String(rawText || '').trim();
-  if (!text) return '';
+  if (!text) return { questionId: '', round: null, roundMismatch: false };
   try {
     const parsed = JSON.parse(text);
     const qId = String(parsed?.questionId || '').trim().toUpperCase();
-    if (/^THIRAN-R[12]-\d{3}$/.test(qId)) return qId;
+    const match = qId.match(/^THIRAN-R([123])-\d{3}$/);
+    if (match) {
+      const idRound = Number(match[1]);
+      const payloadRound = parsed?.round !== undefined ? Number(parsed.round) : idRound;
+      return {
+        questionId: qId,
+        round: idRound,
+        roundMismatch: Number.isFinite(payloadRound) && payloadRound !== idRound,
+      };
+    }
   } catch {
     // Plain text fallback
   }
-  const m = text.toUpperCase().match(/THIRAN-R[12]-\d{3}/);
-  return m ? m[0] : '';
+  const m = text.toUpperCase().match(/THIRAN-R([123])-\d{3}/);
+  if (m) {
+    return { questionId: m[0], round: Number(m[1]), roundMismatch: false };
+  }
+  return { questionId: '', round: null, roundMismatch: false };
+}
+
+export function extractQuestionIdFromQr(rawText) {
+  const parsed = parseQrPayload(rawText);
+  return parsed.roundMismatch ? '' : parsed.questionId;
 }
 
 export default function QrScannerModal({ open, onClose, onDetected, busy = false, errorMessage = '' }) {
@@ -90,8 +107,9 @@ export default function QrScannerModal({ open, onClose, onDetected, busy = false
           const code = jsQR(img.data, vw, vh, { inversionAttempts: 'attemptBoth' });
           if (code?.data && code.data !== lastDecodedRef.current) {
             lastDecodedRef.current = code.data;
-            const qId = extractQuestionIdFromQr(code.data);
-            onDetected?.(qId, code.data);
+            const parsed = parseQrPayload(code.data);
+            const qId = parsed.roundMismatch ? '' : parsed.questionId;
+            onDetected?.(qId, code.data, parsed);
             return;
           }
           rafRef.current = requestAnimationFrame(scanFrame);
@@ -111,12 +129,21 @@ export default function QrScannerModal({ open, onClose, onDetected, busy = false
   );
 
   useEffect(() => {
+    const handleHide = () => {
+      if (document.hidden) stopStream();
+    };
+    document.addEventListener('visibilitychange', handleHide);
+    window.addEventListener('pagehide', stopStream);
     if (open) {
       startCamera();
     } else {
       stopStream();
     }
-    return () => stopStream();
+    return () => {
+      document.removeEventListener('visibilitychange', handleHide);
+      window.removeEventListener('pagehide', stopStream);
+      stopStream();
+    };
   }, [open, startCamera, stopStream]);
 
   if (!open) return null;

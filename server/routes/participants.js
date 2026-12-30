@@ -119,7 +119,7 @@ router.get('/lookup', requireAuth, async (req, res) => {
 router.get('/by-question/:questionId', requireAuth, async (req, res) => {
   try {
     const qId = String(req.params.questionId || '').trim().toUpperCase();
-    if (!/^THIRAN-R[12]-\d{3}$/.test(qId)) {
+    if (!/^THIRAN-R[123]-\d{3}$/.test(qId)) {
       return res.status(400).json({ error: 'Invalid Question ID format in QR code.' });
     }
 

@@ -75,6 +75,8 @@ export default function ScanAnswerSheetsPage({ presetScanTarget = null }) {
   const [college, setCollege] = useState('Sri Eshwar College of Engineering');
   const [department, setDepartment] = useState('CSE');
   const [mobileNumber, setMobileNumber] = useState('');
+  const [assignmentId, setAssignmentId] = useState('');
+  const [existingScanWarning, setExistingScanWarning] = useState(null);
   const [assignmentLocked, setAssignmentLocked] = useState(false);
   const [assignQrOpen, setAssignQrOpen] = useState(false);
   const [assignQrError, setAssignQrError] = useState('');
@@ -171,7 +173,9 @@ export default function ScanAnswerSheetsPage({ presetScanTarget = null }) {
     if (presetScanTarget.college) setCollege(presetScanTarget.college);
     if (presetScanTarget.department) setDepartment(presetScanTarget.department);
     if (presetScanTarget.mobileNumber !== undefined) setMobileNumber(presetScanTarget.mobileNumber || '');
-    if (presetScanTarget.skipRegionAOcr) setAssignmentLocked(true);
+    setAssignmentId(presetScanTarget.assignmentId || '');
+    setExistingScanWarning(presetScanTarget.existingSubmission || null);
+    if (presetScanTarget.skipRegionAOcr || presetScanTarget.assignmentId) setAssignmentLocked(true);
   }, [presetScanTarget]);
 
   useEffect(() => {
@@ -410,10 +414,7 @@ export default function ScanAnswerSheetsPage({ presetScanTarget = null }) {
         return;
       }
 
-      const skipRegionAOcr =
-        assignmentLocked ||
-        Boolean(presetScanTarget?.skipRegionAOcr) ||
-        /^THIRAN-R3-/i.test(questionId);
+      const skipRegionAOcr = true;
       const result = await analyzeAnswerSheet({
         processedCanvas: pre.canvas,
         rectifiedGridCanvas: pre.rectifiedGridCanvas,
@@ -425,7 +426,7 @@ export default function ScanAnswerSheetsPage({ presetScanTarget = null }) {
         gridValid: pre.gridValid,
         gridReason: pre.gridReason,
         givenPuzzle: selectedQuestion?.puzzle || null,
-        recognizeHandwritingOnline: skipRegionAOcr ? null : (fields) => api.post('/ocr/handwriting', { fields }),
+        recognizeHandwritingOnline: null,
         participants,
         skipRegionAOcr,
         onProgress: setOcrStatus,
@@ -569,6 +570,7 @@ export default function ScanAnswerSheetsPage({ presetScanTarget = null }) {
           department,
           mobileNumber: cleanMobile,
           questionId,
+          assignmentId,
           recognizedGrid,
           confidenceGrid,
           scanImageUrl,
@@ -665,6 +667,7 @@ export default function ScanAnswerSheetsPage({ presetScanTarget = null }) {
               <button
                 type="button"
                 onClick={() => {
+                  stopCamera();
                   setAssignQrError('');
                   setAssignQrOpen(true);
                 }}
@@ -1049,6 +1052,25 @@ export default function ScanAnswerSheetsPage({ presetScanTarget = null }) {
               </span>
             )}
           </div>
+
+          {assignmentLocked && (
+            <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 text-xs text-emerald-800 dark:text-emerald-200 flex flex-wrap items-center justify-between gap-2">
+              <span>
+                QR Assignment Linked: <strong>{participantName}</strong> ({registerNumber}) •{' '}
+                <strong className="font-mono-code">{questionId}</strong>
+                {assignmentId ? ` • Assignment #${String(assignmentId).slice(-6)}` : ''}
+              </span>
+              <span className="px-2 py-0.5 rounded-full bg-emerald-600/15 text-emerald-700 dark:text-emerald-300 font-semibold">
+                Region A OCR Skipped
+              </span>
+            </div>
+          )}
+
+          {existingScanWarning && (
+            <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200">
+              Duplicate scan warning: A submission for this round already exists ({existingScanWarning.questionId}, status: {existingScanWarning.status}). Duplicate submissions are blocked unless override is enabled.
+            </div>
+          )}
 
           {ocrMeta?.regionAEngine && (
             <div className="flex flex-wrap items-center gap-2 text-[11px]">
@@ -1469,26 +1491,37 @@ export default function ScanAnswerSheetsPage({ presetScanTarget = null }) {
           setAssignQrError('');
         }}
         errorMessage={assignQrError}
-        onDetected={async (qId) => {
+        onDetected={async (qId, _rawText, parsed) => {
+          if (parsed?.roundMismatch) {
+            setAssignQrError('QR code round metadata does not match the Question ID.');
+            return;
+          }
           if (!qId) {
-            setAssignQrError('Invalid THIRAN QR code.');
+            setAssignQrError('Invalid THIRAN QR code. Expected Round 1, 2, or 3 Question ID.');
             return;
           }
           try {
-            const res = await api.get(`/distributions/by-question/${encodeURIComponent(qId)}`);
-            if (!res.assignment || !res.participant) {
-              setAssignQrError(`Paper ${qId} has no saved participant assignment. Assign it first.`);
-              return;
-            }
+            const expectedRoundParam = presetScanTarget?.round ? `&expectedRound=${presetScanTarget.round}` : '';
+            const res = await api.get(
+              `/distributions/by-question/${encodeURIComponent(qId)}?requireAssigned=true${expectedRoundParam}`
+            );
             setQuestionId(qId);
+            setAssignmentId(res.assignment?._id || '');
             setRegisterNumber(res.participant.registerNumber);
             setParticipantName(res.participant.name);
             setCollege(res.participant.college || '');
             setDepartment(res.participant.department || '');
             setMobileNumber(res.participant.mobileNumber || res.participant.phone || '');
+            setExistingScanWarning(res.existingSubmission || null);
             setAssignmentLocked(true);
             setAssignQrOpen(false);
-            toast.success(`Loaded assigned participant ${res.participant.name} (${qId}). Region A OCR skipped.`);
+            if (res.existingSubmission) {
+              toast.warning(
+                `Loaded ${res.participant.name} (${qId}). Note: a Round ${res.question.round} submission already exists.`
+              );
+            } else {
+              toast.success(`Loaded assigned participant ${res.participant.name} (${qId}).`);
+            }
           } catch (err) {
             setAssignQrError(err.message);
           }

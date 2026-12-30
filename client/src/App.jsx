@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { CheckCircle2, AlertTriangle, ScanLine, User, X } from 'lucide-react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { ToastProvider, useToast } from './context/ToastContext';
@@ -31,6 +32,7 @@ function AppShell() {
   const [qrOpen, setQrOpen] = useState(false);
   const [qrBusy, setQrBusy] = useState(false);
   const [qrError, setQrError] = useState('');
+  const [qrConfirmation, setQrConfirmation] = useState(null);
   const [health, setHealth] = useState({
     apiOnline: true,
     dbMode: 'local-json',
@@ -75,6 +77,7 @@ function AppShell() {
 
   const handleOpenQrScanner = () => {
     if (qrOpen) return;
+    setQrConfirmation(null);
     setQrError('');
     setQrOpen(true);
   };
@@ -85,26 +88,65 @@ function AppShell() {
       return;
     }
     if (qrOpen) setQrOpen(false);
+    if (qrConfirmation) setQrConfirmation(null);
     setActivePage(pageId);
   };
 
-  const handleQrDetected = async (questionId) => {
+  const handleQrDetected = async (questionId, _rawText, parsed) => {
+    if (parsed?.roundMismatch) {
+      setQrError('QR code round metadata does not match the Question ID.');
+      return;
+    }
     if (!questionId) {
-      setQrError('Invalid THIRAN QR code. Expected a valid Question ID (e.g. THIRAN-R1-001).');
+      setQrError('Invalid THIRAN QR code. Expected a valid Round 1, 2, or 3 Question ID.');
       return;
     }
     setQrBusy(true);
     setQrError('');
     try {
-      const details = await api.get(`/participants/by-question/${encodeURIComponent(questionId)}`);
+      const details = await api.get(
+        `/distributions/by-question/${encodeURIComponent(questionId)}?requireAssigned=true`
+      );
       setQrOpen(false);
-      toast.success(`Loaded details for ${details.participant.name} (${questionId})`);
+      setQrConfirmation(details);
+      toast.success(`Identified ${details.participant.name} (${questionId})`);
+    } catch (err) {
+      setQrError(err.message || `No assigned record found for Question ID ${questionId}.`);
+    } finally {
+      setQrBusy(false);
+    }
+  };
+
+  const handleContinueToAnswerScan = () => {
+    if (!qrConfirmation) return;
+    const { question, assignment, participant, existingSubmission } = qrConfirmation;
+    setPresetScanTarget({
+      participantId: participant._id,
+      assignmentId: assignment._id,
+      round: question.round,
+      questionId: question.questionId,
+      registerNumber: participant.registerNumber,
+      participantName: participant.name,
+      college: participant.college || '',
+      department: participant.department || '',
+      mobileNumber: participant.mobileNumber || '',
+      existingSubmission: existingSubmission || null,
+      skipRegionAOcr: true,
+    });
+    setQrConfirmation(null);
+    setActivePage('scan');
+  };
+
+  const handleViewParticipantFromQr = async () => {
+    if (!qrConfirmation) return;
+    const qId = qrConfirmation.question.questionId;
+    try {
+      const details = await api.get(`/participants/by-question/${encodeURIComponent(qId)}`);
+      setQrConfirmation(null);
       setParticipantDetails(details);
       setActivePage('participant-details');
     } catch (err) {
-      setQrError(err.message || `No record found for Question ID ${questionId}.`);
-    } finally {
-      setQrBusy(false);
+      toast.error(err.message || `Unable to load participant details for ${qId}.`);
     }
   };
 
@@ -178,6 +220,96 @@ function AppShell() {
         busy={qrBusy}
         errorMessage={qrError}
       />
+
+      {qrConfirmation && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-xs p-4">
+          <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <CheckCircle2 className="w-5 h-5 text-emerald-500" />
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                  QR Assignment Verified
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setQrConfirmation(null)}
+                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 p-4 text-xs">
+              <div>
+                <div className="text-slate-500 dark:text-slate-400">Participant Name</div>
+                <div className="font-semibold text-slate-900 dark:text-white mt-0.5">
+                  {qrConfirmation.participant.name}
+                </div>
+              </div>
+              <div>
+                <div className="text-slate-500 dark:text-slate-400">Register Number</div>
+                <div className="font-mono-code font-semibold text-slate-900 dark:text-white mt-0.5">
+                  {qrConfirmation.participant.registerNumber}
+                </div>
+              </div>
+              <div>
+                <div className="text-slate-500 dark:text-slate-400">College</div>
+                <div className="font-medium text-slate-800 dark:text-slate-200 mt-0.5">
+                  {qrConfirmation.participant.college || '—'}
+                </div>
+              </div>
+              <div>
+                <div className="text-slate-500 dark:text-slate-400">Department</div>
+                <div className="font-medium text-slate-800 dark:text-slate-200 mt-0.5">
+                  {qrConfirmation.participant.department || '—'}
+                </div>
+              </div>
+              <div>
+                <div className="text-slate-500 dark:text-slate-400">Mobile Number</div>
+                <div className="font-mono-code font-medium text-slate-800 dark:text-slate-200 mt-0.5">
+                  {qrConfirmation.participant.mobileNumber || '—'}
+                </div>
+              </div>
+              <div>
+                <div className="text-slate-500 dark:text-slate-400">Round &amp; Question ID</div>
+                <div className="font-mono-code font-bold text-blue-600 dark:text-cyan-400 mt-0.5">
+                  Round {qrConfirmation.question.round} • {qrConfirmation.question.questionId}
+                </div>
+              </div>
+            </div>
+
+            {qrConfirmation.existingSubmission && (
+              <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 p-3 flex items-start gap-2 text-xs text-amber-800 dark:text-amber-200">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>
+                  Duplicate scan notice: A Round {qrConfirmation.question.round} submission already exists for{' '}
+                  <strong>{qrConfirmation.participant.registerNumber}</strong> ({qrConfirmation.existingSubmission.questionId}, status: {qrConfirmation.existingSubmission.status}).
+                </span>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={handleViewParticipantFromQr}
+                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1.5"
+              >
+                <User className="w-3.5 h-3.5" />
+                View Participant Details
+              </button>
+              <button
+                type="button"
+                onClick={handleContinueToAnswerScan}
+                className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold flex items-center gap-1.5"
+              >
+                <ScanLine className="w-3.5 h-3.5" />
+                Continue to Answer Sheet Scanning
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </Layout>
   );
 }

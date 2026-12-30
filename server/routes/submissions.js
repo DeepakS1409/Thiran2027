@@ -115,6 +115,7 @@ router.post('/', requireAuth, async (req, res) => {
       department,
       mobileNumber,
       questionId,
+      assignmentId,
       recognizedGrid,
       confidenceGrid,
       scanImageUrl,
@@ -147,6 +148,37 @@ router.post('/', requireAuth, async (req, res) => {
     }
 
     const reg = String(registerNumber).trim().toUpperCase();
+    let matchedAssignment = null;
+    if (assignmentId) {
+      matchedAssignment = await dal.paperAssignments.findOne({ _id: assignmentId });
+      if (!matchedAssignment) {
+        return res.status(404).json({ error: 'Paper assignment not found.' });
+      }
+      if (
+        String(matchedAssignment.questionId).toUpperCase() !== question.questionId ||
+        Number(matchedAssignment.round) !== Number(question.round)
+      ) {
+        return res.status(400).json({
+          error: `Assignment mismatch: expected ${matchedAssignment.questionId} (Round ${matchedAssignment.round}), got ${question.questionId} (Round ${question.round}).`,
+        });
+      }
+      if (String(matchedAssignment.registerNumber).trim().toUpperCase() !== reg) {
+        return res.status(403).json({
+          error: `Participant mismatch: paper ${question.questionId} is assigned to ${matchedAssignment.registerNumber}, not ${reg}.`,
+        });
+      }
+    } else {
+      const existingAssignment = await dal.paperAssignments.findOne({ questionId: question.questionId });
+      if (existingAssignment) {
+        if (String(existingAssignment.registerNumber).trim().toUpperCase() !== reg) {
+          return res.status(403).json({
+            error: `Paper ${question.questionId} is assigned to ${existingAssignment.registerNumber}, not ${reg}.`,
+          });
+        }
+        matchedAssignment = existingAssignment;
+      }
+    }
+
     const settings = (await dal.settings.findOne({ key: 'default' })) || {
       allowDuplicateSubmissions: false,
       lowConfidenceThreshold: 70,
@@ -216,6 +248,7 @@ router.post('/', requireAuth, async (req, res) => {
       department: participant.department,
       mobileNumber: normMobile || participant.mobileNumber || participant.phone || '',
       questionId: question.questionId,
+      assignmentId: matchedAssignment?._id || '',
       round: question.round,
       recognizedGrid,
       confidenceGrid: confGrid,
