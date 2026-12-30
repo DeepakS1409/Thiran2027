@@ -81,6 +81,7 @@ export default function ScanAnswerSheetsPage() {
   const [confidenceGrid, setConfidenceGrid] = useState(FULL_CONF);
   const [lowConfThreshold, setLowConfThreshold] = useState(70);
   const [gridVerified, setGridVerified] = useState(false);
+  const manualValuesRef = useRef(Array.from({ length: 9 }, () => Array(9).fill(0)));
 
   // Saved submission & evaluation result
   const [savedSubmission, setSavedSubmission] = useState(null);
@@ -292,6 +293,7 @@ export default function ScanAnswerSheetsPage() {
       setEvaluationResult(null);
       setCellStatusGrid(null);
       setOcrMeta(null);
+      manualValuesRef.current = Array.from({ length: 9 }, () => Array(9).fill(0));
     };
     reader.readAsDataURL(file);
   };
@@ -310,6 +312,7 @@ export default function ScanAnswerSheetsPage() {
     setEvaluationResult(null);
     setCellStatusGrid(null);
     setOcrMeta(null);
+    manualValuesRef.current = Array.from({ length: 9 }, () => Array(9).fill(0));
     stopCamera();
     toast.info('Image captured. Review framing, then click Process Image.');
   };
@@ -321,6 +324,7 @@ export default function ScanAnswerSheetsPage() {
     setEvaluationResult(null);
     setCellStatusGrid(null);
     setOcrMeta(null);
+    manualValuesRef.current = Array.from({ length: 9 }, () => Array(9).fill(0));
     setRotationDeg(0);
     setCropMargins({ top: 0, bottom: 0, left: 0, right: 0 });
     startCamera();
@@ -343,7 +347,7 @@ export default function ScanAnswerSheetsPage() {
     for (let r = 0; r < 9; r++) {
       for (let c = 0; c < 9; c++) {
         const isGiven = puzzle?.[r]?.[c] > 0;
-        if (!isGiven && grid[r][c] !== 0 && conf[r][c] < lowConfThreshold) {
+        if (!isGiven && conf[r][c] < lowConfThreshold) {
           count++;
         }
       }
@@ -411,15 +415,24 @@ export default function ScanAnswerSheetsPage() {
         detectedRound: result.detectedRound,
       });
 
-      setRecognizedGrid(result.recognizedGrid);
-      setConfidenceGrid(result.confidenceGrid);
+      const mergedGrid = result.recognizedGrid.map((row, r) =>
+        row.map((val, c) =>
+          manualValuesRef.current[r]?.[c] > 0 ? manualValuesRef.current[r][c] : val
+        )
+      );
+      const mergedConf = result.confidenceGrid.map((row, r) =>
+        row.map((conf, c) => (manualValuesRef.current[r]?.[c] > 0 ? 100 : conf))
+      );
+
+      setRecognizedGrid(mergedGrid);
+      setConfidenceGrid(mergedConf);
 
       const matchedQ =
         questions.find((q) => q.questionId === (result.detectedQuestionId || questionId)) ||
         selectedQuestion;
       const lowCount = countLowConfidence(
-        result.recognizedGrid,
-        result.confidenceGrid,
+        mergedGrid,
+        mergedConf,
         matchedQ?.puzzle
       );
       if (lowCount > 0) {
@@ -444,6 +457,7 @@ export default function ScanAnswerSheetsPage() {
   );
 
   const handleCellChange = (r, c, val) => {
+    manualValuesRef.current[r][c] = val;
     setRecognizedGrid((prev) =>
       prev.map((row, ri) => (ri === r ? row.map((v, ci) => (ci === c ? val : v)) : row))
     );

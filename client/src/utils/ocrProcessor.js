@@ -1,4 +1,4 @@
-import { createWorker } from 'tesseract.js';
+import { createWorker, PSM } from 'tesseract.js';
 import {
   toGrayscale,
   gaussianBlur3x3,
@@ -8,7 +8,7 @@ import {
   estimateSkewAngle,
   detectAndRectifySudokuGrid,
   decodeSheetQR,
-} from './cvProcessor';
+} from './cvProcessor.js';
 
 /**
  * Full image preprocessing pipeline:
@@ -139,8 +139,43 @@ export function preprocessSheetImage(
   };
 }
 
+function computeCellOtsu(gray) {
+  const hist = new Int32Array(256);
+  let minVal = 255;
+  let maxVal = 0;
+  for (let i = 0; i < gray.length; i++) {
+    const v = Math.max(0, Math.min(255, Math.round(gray[i])));
+    hist[v]++;
+    if (v < minVal) minVal = v;
+    if (v > maxVal) maxVal = v;
+  }
+  const total = gray.length;
+  let sum = 0;
+  for (let i = 0; i < 256; i++) sum += i * hist[i];
+
+  let sumB = 0;
+  let wB = 0;
+  let maxVar = -1;
+  let bestT = 140;
+  for (let t = 0; t < 256; t++) {
+    wB += hist[t];
+    if (wB === 0) continue;
+    const wF = total - wB;
+    if (wF === 0) break;
+    sumB += t * hist[t];
+    const mB = sumB / wB;
+    const mF = (sum - sumB) / wF;
+    const between = wB * wF * (mB - mF) * (mB - mF);
+    if (between > maxVar) {
+      maxVar = between;
+      bestT = t;
+    }
+  }
+  return { thresh: Math.max(60, Math.min(225, bestT)), minVal, maxVal };
+}
+
 /**
- * Extracts, adaptively binarizes, despeckles, and centers a single Sudoku cell
+ * Extracts, binarizes, despeckles, and centers a single Sudoku cell
  * from the rectified 720x720 grid canvas using detected line coordinates.
  */
 export function prepareCellForOCR(rectifiedGridCanvas, x0, y0, x1, y1) {
@@ -163,7 +198,42 @@ export function prepareCellForOCR(rectifiedGridCanvas, x0, y0, x1, y1) {
 
   const imgData = rctx.getImageData(0, 0, sw, sh);
   const gray = gaussianBlur3x3(toGrayscale(imgData.data, sw, sh), sw, sh);
-  const bin = adaptiveThreshold(gray, sw, sh, 0.14);
+  const { thresh: otsuT, minVal, maxVal } = computeCellOtsu(gray);
+
+  // Uniform paper without ink vs uniform dark smudge
+  if (maxVal - minVal < 20) {
+    if (maxVal < 140) {
+      return { status: 'uncertain', inkRatio: 1, cellCanvas: null };
+    }
+    return { status: 'empty', inkRatio: 0, cellCanvas: null };
+  }
+
+  let bgSum = 0;
+  let bgCount = 0;
+  let fgSum = 0;
+  let fgCount = 0;
+  for (let i = 0; i < gray.length; i++) {
+    if (gray[i] > otsuT) {
+      bgSum += gray[i];
+      bgCount++;
+    } else {
+      fgSum += gray[i];
+      fgCount++;
+    }
+  }
+  const bgMean = bgCount > 0 ? bgSum / bgCount : maxVal;
+  const fgMean = fgCount > 0 ? fgSum / fgCount : minVal;
+
+  if (bgMean - fgMean < 18) {
+    return { status: 'empty', inkRatio: 0, cellCanvas: null };
+  }
+
+  const adapBin = adaptiveThreshold(gray, sw, sh, 0.10);
+  const bin = new Uint8Array(sw * sh);
+  for (let i = 0; i < gray.length; i++) {
+    // Combine Otsu (preserves solid thick strokes) with adaptive threshold (handles shadows)
+    bin[i] = (gray[i] <= otsuT && gray[i] < bgMean - 18) || adapBin[i] ? 1 : 0;
+  }
 
   // Despeckle: remove isolated single dark pixels with < 2 dark neighbors
   const clean = new Uint8Array(sw * sh);
@@ -198,8 +268,8 @@ export function prepareCellForOCR(rectifiedGridCanvas, x0, y0, x1, y1) {
   const total = sw * sh;
   const inkRatio = darkCount / total;
 
-  // Empty cell
-  if (darkCount === 0 || inkRatio < 0.018) {
+  // Empty cell (low threshold preserves thin handwritten '1' or '7')
+  if (darkCount < 14 || inkRatio < 0.004) {
     return { status: 'empty', inkRatio, cellCanvas: null };
   }
 
@@ -211,7 +281,7 @@ export function prepareCellForOCR(rectifiedGridCanvas, x0, y0, x1, y1) {
     return { status: 'uncertain', inkRatio, cellCanvas: null };
   }
 
-  // Render clean binary digit centered in a 64x64 white-padded canvas
+  // Render clean binary digit centered in a 128x128 white-padded canvas for Tesseract LSTM
   const binCanvas = document.createElement('canvas');
   binCanvas.width = sw;
   binCanvas.height = sh;
@@ -226,19 +296,22 @@ export function prepareCellForOCR(rectifiedGridCanvas, x0, y0, x1, y1) {
   }
   bctx.putImageData(outImg, 0, 0);
 
+  const outSize = 128;
   const outCanvas = document.createElement('canvas');
-  outCanvas.width = 64;
-  outCanvas.height = 64;
+  outCanvas.width = outSize;
+  outCanvas.height = outSize;
   const octx = outCanvas.getContext('2d');
   octx.fillStyle = '#ffffff';
-  octx.fillRect(0, 0, 64, 64);
+  octx.fillRect(0, 0, outSize, outSize);
+  octx.imageSmoothingEnabled = true;
+  octx.imageSmoothingQuality = 'high';
 
-  const targetBox = 44;
+  const targetBox = 76;
   const scale = Math.min(targetBox / boxW, targetBox / boxH);
   const dw = Math.max(1, Math.round(boxW * scale));
   const dh = Math.max(1, Math.round(boxH * scale));
-  const dx = Math.round((64 - dw) / 2);
-  const dy = Math.round((64 - dh) / 2);
+  const dx = Math.round((outSize - dw) / 2);
+  const dy = Math.round((outSize - dh) / 2);
 
   octx.drawImage(binCanvas, minX, minY, boxW, boxH, dx, dy, dw, dh);
 
@@ -327,11 +400,12 @@ export async function analyzeAnswerSheet({
     // 2. Recognize all 81 cells individually from rectifiedGridCanvas using hLines[0..9] and vLines[0..9]
     await worker.setParameters({
       tessedit_char_whitelist: '123456789',
-      tessedit_pageseg_mode: '10',
+      tessedit_pageseg_mode: PSM.SINGLE_CHAR,
     });
 
     const recognizedGrid = Array.from({ length: 9 }, () => Array(9).fill(0));
     const confidenceGrid = Array.from({ length: 9 }, () => Array(9).fill(100));
+    const retryCells = [];
 
     for (let r = 0; r < 9; r++) {
       onProgress(`Recognizing Sudoku row ${r + 1} of 9...`);
@@ -372,9 +446,30 @@ export async function analyzeAnswerSheet({
           recognizedGrid[r][c] = parseInt(digitStr[0], 10);
           confidenceGrid[r][c] = Math.min(55, Math.round(res.data.confidence || 50));
         } else {
-          // Ink present but OCR could not classify digit
-          recognizedGrid[r][c] = 0;
-          confidenceGrid[r][c] = 40;
+          // Queue for fallback PSM.SINGLE_WORD pass before marking uncertain
+          retryCells.push({ r, c, cellCanvas: prepared.cellCanvas });
+        }
+      }
+    }
+
+    if (retryCells.length > 0) {
+      onProgress(`Re-checking ${retryCells.length} cell(s) with alternate OCR mode...`);
+      await worker.setParameters({
+        tessedit_char_whitelist: '123456789',
+        tessedit_pageseg_mode: PSM.SINGLE_WORD,
+      });
+      for (const item of retryCells) {
+        const res = await worker.recognize(item.cellCanvas);
+        const digitStr = (res.data.text || '').replace(/[^1-9]/g, '');
+        if (digitStr.length === 1) {
+          recognizedGrid[item.r][item.c] = parseInt(digitStr[0], 10);
+          confidenceGrid[item.r][item.c] = Math.round(res.data.confidence || 0);
+        } else if (digitStr.length > 1) {
+          recognizedGrid[item.r][item.c] = parseInt(digitStr[0], 10);
+          confidenceGrid[item.r][item.c] = Math.min(55, Math.round(res.data.confidence || 50));
+        } else {
+          recognizedGrid[item.r][item.c] = 0;
+          confidenceGrid[item.r][item.c] = 35;
         }
       }
     }

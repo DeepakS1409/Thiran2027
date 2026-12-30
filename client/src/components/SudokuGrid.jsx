@@ -33,7 +33,7 @@ export default function SudokuGrid({
             const isGiven = puzzle && puzzle[r] && puzzle[r][c] !== 0;
             const conf = confidenceGrid?.[r]?.[c];
             const isLowConf =
-              !isGiven && val !== 0 && conf !== undefined && conf < lowConfidenceThreshold;
+              !isGiven && conf !== undefined && conf < lowConfidenceThreshold;
             const status = cellStatusGrid?.[r]?.[c];
 
             const borderRight =
